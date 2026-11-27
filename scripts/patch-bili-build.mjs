@@ -460,6 +460,37 @@ if (!text.includes(SAFETY_MARK)) {
     console.log("view-safety: helpers updated");
   } else console.log("view-safety: already patched");
 }
+// 10b. Deduplicate rendered summary placeholders at the assembly point ----------
+// A fold stores a rendered summary row in the transcript. On the next render the
+// kernel's collectSummaryAnchors prefers the LAST occurrence of that summary id,
+// so a stored row that sits in the tail (or before the block anchor) moves the
+// summary after old tool results; the cache seam then moves from the fold point
+// to the tail. Keep one synthetic placeholder at the block anchor and drop every
+// stored row with the same id while merging, including the client tail. The
+// caller records tailStart after that filtering so the tail boundary cannot be
+// one message early. Only blocks that received an anchor this turn are in the
+// set; a retired block's stored row stays untouched.
+const SUMMARY_DEDUPE_MARK = "const __summaryIds=new Set(anchors.map(a=>a.msg.id));";
+const ASSEMBLE_OLD = 'function assembleView(rows,blockSeeds,coveredSeqUnion,d,tailMsgs){const anchors=[];for(const{blockId,seqs:blockSeqs,retired}of blockSeeds){if(retired)continue;let maxCover=-1;for(const seq of blockSeqs)maxCover=Math.max(maxCover,seq);let at2=d;for(let i=0;i<d;i++){if(rows[i].seq>maxCover){at2=i;break}}anchors.push({at:at2,msg:{id:`acp_summary_${blockId}`,role:"system",contentType:"text",text:""}})}anchors.sort((a,b2)=>a.at-b2.at);const merged=[];let ai2=0;for(let i=0;i<d;i++){while(ai2<anchors.length&&anchors[ai2].at===i)merged.push(anchors[ai2++].msg);if(coveredSeqUnion.has(rows[i].seq))continue;const m2=rows[i].msg;if(!m2)return null;merged.push(m2)}while(ai2<anchors.length)merged.push(anchors[ai2++].msg);for(const m2 of tailMsgs)merged.push(m2);return merged}';
+const ASSEMBLE_NEW = 'function assembleView(rows,blockSeeds,coveredSeqUnion,d,tailMsgs){const anchors=[];for(const{blockId,seqs:blockSeqs,retired}of blockSeeds){if(retired)continue;let maxCover=-1;for(const seq of blockSeqs)maxCover=Math.max(maxCover,seq);let at2=d;for(let i=0;i<d;i++){if(rows[i].seq>maxCover){at2=i;break}}anchors.push({at:at2,msg:{id:`acp_summary_${blockId}`,role:"system",contentType:"text",text:""}})}anchors.sort((a,b2)=>a.at-b2.at);const __summaryIds=new Set(anchors.map(a=>a.msg.id));const merged=[];let ai2=0;for(let i=0;i<d;i++){while(ai2<anchors.length&&anchors[ai2].at===i)merged.push(anchors[ai2++].msg);if(coveredSeqUnion.has(rows[i].seq))continue;const m2=rows[i].msg;if(!m2)return null;if(__summaryIds.has(m2.id))continue;merged.push(m2)}while(ai2<anchors.length)merged.push(anchors[ai2++].msg);const tailStart=merged.length;for(const m2 of tailMsgs){if(__summaryIds.has(m2.id))continue;merged.push(m2)}return{merged,tailStart}}';
+const BUILD_SEAM_OLD = "const d=joinRow+1;const merged=assembleView(";
+const BUILD_SEAM_NEW = "const d=joinRow+1;const __assembled=assembleView(";
+const BUILD_RET_OLD = 'if(merged===null)return{ok:false,reason:"row-unparsable"};const tailCount=clientMsgs.length-clientJoin;return{ok:true,view:merged,tailStart:merged.length-tailCount}';
+const BUILD_RET_NEW = 'if(__assembled===null)return{ok:false,reason:"row-unparsable"};return{ok:true,view:__assembled.merged,tailStart:__assembled.tailStart}';
+const ANCHORED_SEAM_OLD = "const d=rows.length;const merged=assembleView(";
+const ANCHORED_SEAM_NEW = "const d=rows.length;const __assembled=assembleView(";
+const ANCHORED_RET_OLD = 'if(merged===null)return{ok:false,reason:"row-unparsable"};return{ok:true,view:merged,tailStart:merged.length-tailMsgs.length}';
+
+if (text.includes(SUMMARY_DEDUPE_MARK)) {
+  console.log("summary placeholder dedupe: already patched");
+} else {
+  replaceOnce("summary placeholder dedupe (assembly)", ASSEMBLE_OLD, ASSEMBLE_NEW);
+  replaceOnce("summary placeholder dedupe (client seam)", BUILD_SEAM_OLD, BUILD_SEAM_NEW);
+  replaceOnce("summary placeholder dedupe (client return)", BUILD_RET_OLD, BUILD_RET_NEW);
+  replaceOnce("summary placeholder dedupe (anchored seam)", ANCHORED_SEAM_OLD, ANCHORED_SEAM_NEW);
+  replaceOnce("summary placeholder dedupe (anchored return)", ANCHORED_RET_OLD, BUILD_RET_NEW);
+  console.log("summary placeholder dedupe: patched");
+}
 // Equal tool output is not the same message when it belongs to another call.
 // The shared signature also backs WS probes and shadow comparisons, whose
 // producers and consumers must agree on the complete call identity.

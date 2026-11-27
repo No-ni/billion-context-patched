@@ -33,7 +33,7 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。本轮�
 | B7 | 步骤 7；`patches/fork-timestamps.block.js`、真实 stamping node、sync/fold clone 与存储字段白名单 | `check-views.mjs` 的多轮裸输入、父高水位、首见、开关、孙 fork、克隆与 JSON/KV 持久化；native 身份用 mock E2E，DSH 页面标签需人工 |
 | B8 | 步骤 8，最终函数体由步骤 10 提供；sticky 成功后重新登记 pin | `check-views.mjs` 连续多轮推进、单轮上限及推进后编辑/摘要变化拒绝；真实存储降级需集成验证 |
 | B9 | 步骤 9；`loadTranscriptBase` | `check-views.mjs` 最新/老块/单块与缺行拒绝 |
-| B10 | 步骤 10；`patches/view-safety.block.js`、两种拼接点与共享 identitySig 的 toolCallId | `check-views.mjs` 的实际签名、连续相同工具结果、完整前缀、摘要生命周期状态指纹、尾部覆盖及 WS/增量路径；mock E2E 执行 retire/restore/rewrite 后实际发送校验 |
+| B10 | 步骤 10 与 10b；`patches/view-safety.block.js`、两种拼接点、摘要占位去重与共享 identitySig 的 toolCallId | `check-views.mjs` 覆盖实际签名、连续相同工具结果、完整前缀、摘要生命周期状态指纹、尾部覆盖、同 ID 摘要去重、两轮拼接视图前缀与 WS/增量路径。`check-fold-seam.mjs` 通过真实代理和回环网关比较读到同 ID 摘要行前后的 OpenAI Chat 消息字节，并检查旧工具对和摘要位置。`check-fold-matrix.mjs` 覆盖 fold 后两轮、fastpath、fork、流式中断、重启、重复摘要位置、多块与退役、纯追加/编辑（候选须全绿，0.8.2 须核心场景失败）。`check-incident-replay.mjs` 用本机原库与宿主会话一比一重放事故三次请求（本地核验，不进入离线门禁）。`check-e2e-mock.mjs` 校验 retire/restore/rewrite 后的实际出站。真实缓存命中需真机 |
 | B11 | 步骤 11；`parsePromptCacheRouting` 与设置页 | `check-views.mjs`、`check-wrapper.mjs`；另按 SPEC 的 PCK-01–PCK-05 核对优先级与重打幂等 |
 | B12 | 已删除（0.7.5，2026-11-21）：折叠、重复-ref 解析与 `image-egress.block.js` 全部移除 | 不再有 `check-image-retention.mjs`；旧行为不得恢复，历史见 [PATCHES 第 20 节](PATCHES.md#20-图片只发一次与图像约定060-起b12b16) |
 | B13 | 已删除（0.7.5）：首次上送本地压缩与三平台编码器调用移除 | 上游 `imageRescale` 保持原样；不再有本地压缩检查 |
@@ -150,7 +150,7 @@ node scripts/check-all.mjs --offline
 
 | 入口 | 范围 | 环境要求 |
 | --- | --- | --- |
-| `node scripts/check-all.mjs --offline` / `npm run check` | 15 个入口：文档/条款、版本、views、图片及宿主退役兜底、图像卡与宿主预算、UX、preflight、storage、smoke、outbound-encoding、restart、wrapper、完整 mock E2E | 无用户 profile/真实模型/外网访问；会开本机端口、临时 SQLite/配置和模拟 HTTP/SSE/WS 网关，并使用系统编码器 |
+| `node scripts/check-all.mjs --offline` / `npm run check` | 17 个入口，覆盖文档/条款、版本、views、折叠续轮、折叠边界矩阵、压缩闸门、图片及宿主退役兜底、图像卡与宿主预算、UX、preflight、storage、smoke、outbound-encoding、restart、wrapper 和完整 mock E2E | 无用户 profile/真实模型/外网访问；会开本机端口、临时 SQLite/配置和模拟 HTTP/SSE/WS 网关，并使用系统编码器 |
 | `node scripts/check-all.mjs --host --host-modules /path/to/dsh/node_modules` | runtime、ledger-runtime | 固定使用 `@deepseek-ai/dsh@0.2.2-rc.5`；入口会先核对 `@deepseek-ai/dsh/package.json`，版本不符会立即报错；真实 DSH 的 Cordis/Loader/Settings/Storage/atomic-write 等模块；Node `registerHooks` 所需版本见 engines；缺模块是未运行或失败，不是通过 |
 | 真实 DSH | UI、整机重载、冷加载/切模型、模型/网关与缓存 | 单独授权和记录；不作为离线自动检查的隐含结论 |
 

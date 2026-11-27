@@ -60,7 +60,7 @@ const api = runInNewContext(
   "\nconst __biliPinnedViews=new Map();\n" +
   span("function parseRow(", "var SnapshotAnchorFallbackError=") +
   span("function buildAnchoredView(", "function __biliPluginLaneSnapshot(") +
-  "\n({identitySig,buildView,buildAnchoredView,__biliPinViewRecord,__biliStickyView,__biliForkPinView,__biliPinnedViews});",
+  "\n({identitySig,assembleView,buildView,buildAnchoredView,__biliPinViewRecord,__biliStickyView,__biliForkPinView,__biliPinnedViews});",
   {require:createRequire(import.meta.url), getStore:()=>store,
    MAX_CHAIN_WALK:MAX_CHAIN_WALK, MIN_SEAM_RUN:MIN_SEAM_RUN, __biliPinLog:()=>{},
    sha256Hex2:value=>createHash("sha256").update(value).digest("hex"), console:{warn:()=>{}}}
@@ -123,6 +123,72 @@ check("repeated empty tool results preserve every tail message while the index l
   assert(r.ok);
   assert.deepEqual(Array.from(r.view.slice(4),m=>m.toolCallId??m.text),messages.slice(5).map(m=>m.toolCallId??m.text));
   db=[a,b,c];
+});
+check("duplicate summary placeholders collapse to the block anchor", () => {
+  const dup = {id:"acp_summary_old", role:"system", contentType:"text", text:"stale"};
+  const rows2 = [
+    {seq:0, msg:a},
+    {seq:1, msg:b},
+    {seq:2, msg:dup},
+    {seq:3, msg:dup},
+    {seq:4, msg:x},
+  ];
+  const out = api.assembleView(rows2, [{blockId:"old",seqs:[0,1],retired:false}], new Set([0,1]), 5, [dup, msg("y")]);
+  assert(out && Array.isArray(out.merged));
+  assert.equal(out.merged.filter(m => m.id === "acp_summary_old").length, 1);
+  assert.equal(out.merged[0].id, "acp_summary_old");
+  assert.equal(out.tailStart, 2);
+  assert.equal(out.merged.at(-1).id, "y");
+  // The same id before the anchor must not be written and then duplicated by the anchor.
+  const out2 = api.assembleView(
+    [{seq:0,msg:a},{seq:1,msg:dup},{seq:2,msg:b},{seq:3,msg:x}],
+    [{blockId:"old",seqs:[0,2],retired:false}], new Set([0,2]), 4, []);
+  assert.equal(out2.merged.filter(m => m.id === "acp_summary_old").length, 1);
+  assert.equal(out2.merged[0].id, "acp_summary_old");
+  assert.equal(out2.tailStart, 2);
+});
+check("a stored summary row after an old tool pair stays at the block anchor", () => {
+  const call = {id:"c_keep", role:"assistant", contentType:"tool-call", toolName:"run_code", toolCallId:"call_keep", text:"run_code({})"};
+  const result = {id:"t_keep", role:"tool", contentType:"tool-result", toolName:"run_code", toolCallId:"call_keep", text:"KEPT_TOOL_RESULT"};
+  const dup = {id:"acp_summary_old", role:"system", contentType:"text", text:"stale"};
+  const rows2 = [
+    {seq:0, msg:a},
+    {seq:1, msg:call},
+    {seq:2, msg:result},
+    {seq:3, msg:dup},
+    {seq:4, msg:x},
+  ];
+  const out = api.assembleView(rows2, [{blockId:"old",seqs:[0],retired:false}], new Set([0]), 5, [dup, msg("y")]);
+  assert.equal(out.merged.filter(m => m.id === "acp_summary_old").length, 1);
+  assert.equal(out.merged[0].id, "acp_summary_old");
+  assert.equal(out.merged[1].id, "c_keep");
+  assert.equal(out.merged[2].id, "t_keep");
+  assert.equal(out.tailStart, 4);
+});
+check("round two drops the persisted summary row without moving the prefix", () => {
+  const s = {id:"dedupe-rounds", metadata:{}, state:{blocks:[block("old",["a","b"])]}};
+  const dup = {id:"acp_summary_old", role:"system", contentType:"text", text:"stale"};
+  db=[a,b]; tail=[0,1];
+  const v1=api.buildView(s,[a,b]);
+  assert(v1.ok, v1.reason);
+  db=[a,b,dup]; tail=[0,1,2];
+  const v2=api.buildView(s,[a,b,dup,msg("x2")]);
+  assert(v2.ok, v2.reason);
+  assert.equal(v2.view.filter(m => m.id === "acp_summary_old").length, 1);
+  assert.deepEqual(JSON.stringify(v2.view.slice(0,v1.view.length)), JSON.stringify(v1.view));
+  assert.equal(v2.tailStart, v1.view.length);
+  db=[a,b,c]; tail=null;
+});
+check("buildView drops a stored summary row from the client tail", () => {
+  const s = {id:"dedupe-view", metadata:{}, state:{blocks:[block("old",["a","b"])]}};
+  db=[a,b]; tail=[0,1];
+  const dup = {id:"acp_summary_old", role:"system", contentType:"text", text:"stale"};
+  const r = api.buildView(s, [a,b,dup,x]);
+  assert(r.ok, r.reason);
+  assert.equal(r.view.filter(m => m.id === "acp_summary_old").length, 1);
+  assert.equal(r.tailStart, 1);
+  assert.equal(r.view.at(-1).id, "x");
+  db=[a,b,c]; tail=null;
 });
 const deps = {pluginMode:true};
 const pinned = [msg("acp_summary_old"),c];

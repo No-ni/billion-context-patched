@@ -12,10 +12,11 @@
 // state the desktop incident persisted (tail_json keeps two rows, tailFolded is
 // true), restarts the proxy, and drives the next turns. A build with the 0.8.1
 // anchoring bug logs block-unanchored / legacy fallback there; a working build
-// keeps sending the folded view.
+// keeps sending the folded view. A separate B10 scenario adds a stored summary
+// past a retained tool pair between two folded requests.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer, request } from "node:http";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, copyFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -111,6 +112,9 @@ const compressTool = (cid, content) => json(proxy.port, "/__bili/plugin/tool", {
 
 const BODY = "foldable local history body. ";
 const marker = "FOLD_SEAM_MARKER: ";
+const summaryMarker = "FOLD_SEAM_STORED_SUMMARY";
+const keptToolId = "call_fold_seam_keep";
+const keptToolResult = "FOLD_SEAM_KEEP_RESULT";
 const history = [];
 for (let i = 0; i < 16; i++) history.push({ role: i % 2 === 0 ? "user" : "assistant", content: marker + i + ": " + BODY.repeat(80) });
 const firstTurn = [...history, { role: "user", content: marker + "FINAL: acknowledge the completed history." }];
@@ -139,8 +143,131 @@ const injectTrimmedTail = id => {
     database.prepare("update sessions set tail_json = ? where session_id = ?").run(JSON.stringify({ tailSeqs: seqs, tailFolded: true, pluginSnapshotSeqs: [] }), id);
   } finally { database.close(); }
 };
+function injectStoredSummary(sessionId, summary, reply) {
+  const database = new DatabaseSync(join(sessions, "index.db"));
+  try {
+    database.exec("BEGIN IMMEDIATE");
+    const last = database.prepare("SELECT max(seq) AS seq FROM messages WHERE session_id = ?").get(sessionId);
+    assert(Number.isInteger(last.seq), "the session must have persisted history");
+    const session = database.prepare("SELECT tail_json FROM sessions WHERE session_id = ?").get(sessionId);
+    const tail = JSON.parse(session.tail_json);
+    const putContent = database.prepare(`
+      INSERT INTO content (hash, byte_len, refcount, bytes) VALUES (?, ?, 1, ?)
+      ON CONFLICT(hash) DO UPDATE SET refcount = refcount + 1
+    `);
+    const putMessage = database.prepare(`
+      INSERT INTO messages (session_id, seq, msg_id, role, kind, content_hash, identity) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    // The next client turn appends this reply. A matching ordinary row past
+    // the summary makes the snapshot join include the summary's stored row.
+    const overlap = { id: "fold-seam-reply-overlap", role: reply.role, contentType: "text", text: reply.content };
+    const hash = value => createHash("sha256").update(value).digest("hex");
+    for (const [offset, message] of [summary, overlap].entries()) {
+      const seq = last.seq + offset + 1;
+      const { id, ...content } = message;
+      const bytes = Buffer.from(JSON.stringify(message));
+      const digest = hash(bytes);
+      putContent.run(digest, bytes.length, bytes);
+      putMessage.run(sessionId, seq, id, content.role, content.contentType, digest, hash(JSON.stringify(content)));
+      tail.tailSeqs.push(seq);
+    }
+    database.prepare("UPDATE sessions SET tail_json = ? WHERE session_id = ?").run(JSON.stringify(tail), sessionId);
+    database.exec("COMMIT");
+  } finally { database.close(); }
+}
+
+function outboundPlacement(messages) {
+  const summaryIndexes = messages.flatMap((msg, index) =>
+    typeof msg.content === "string" && msg.content.includes(summaryMarker) ? [index] : []);
+  assert.equal(summaryIndexes.length, 1, "the folded request must carry exactly one summary");
+  const calls = messages.flatMap((msg, index) => msg.tool_calls?.some(call => call.id === keptToolId) ? [index] : []);
+  const results = messages.flatMap((msg, index) => msg.role === "tool" && msg.tool_call_id === keptToolId ? [index] : []);
+  assert.equal(calls.length, 1, "the old tool call must remain on the wire");
+  assert.equal(results.length, 1, "the old tool result must remain on the wire");
+  const [callIndex] = calls, [resultIndex] = results;
+  assert.equal(resultIndex, callIndex + 1, "the tool call and result must stay together");
+  assert(messages[resultIndex].content.includes(keptToolResult), "the retained result must keep its content");
+  return { summaryIndex: summaryIndexes[0], callIndex, resultIndex };
+}
+
 const repeats = text => (text.match(/foldable local history body/g) ?? []).length;
 const forwarded = () => gateway.http.filter(record => record.path === "/v1/chat/completions");
+
+function capturedMessages() {
+  const record = forwarded().at(-1);
+  const messages = record.body.messages;
+  assert(record.decoded.includes('"messages":' + JSON.stringify(messages)), "the serialized messages must match the captured wire bytes");
+  return messages;
+}
+
+async function checkStoredSummaryPrefix() {
+  const cid = "fold-stored-summary";
+  const logStart = proxyLog().length;
+  const foldable = Array.from({ length: 6 }, (_, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant",
+    content: "SUMMARY_FIXTURE_OLD_" + index + ": " + BODY.repeat(12),
+  }));
+  const history = [
+    ...foldable,
+    { role: "user", content: "SUMMARY_FIXTURE_KEEP: run the tool." },
+    { role: "assistant", content: null, tool_calls: [{ id: keptToolId, type: "function", function: { name: "lookup", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: keptToolId, content: keptToolResult },
+    { role: "user", content: "SUMMARY_FIXTURE_SEED: acknowledge the stored history." },
+  ];
+  const seed = await chat(cid, history);
+  assert.equal(seed.status, 200, seed.text);
+  const { sessionId, orderedMessages } = await snapshot(cid);
+  const refs = orderedMessages.filter(message => message.ref);
+  assert(refs.length >= history.length, "the tool pair and the fold range must both be indexed");
+  const fold = await compressTool(cid, JSON.stringify([{
+    startId: refs[0].ref, endId: refs[foldable.length - 1].ref, summary: summaryMarker,
+  }]));
+  assert.equal(fold.status, 200, fold.text);
+  assert.equal(fold.body.outcome, "applied", fold.text);
+  const activeBlocks = (await detail(sessionId)).blockDetails.filter(block => block.active);
+  assert.equal(activeBlocks.length, 1, "the summary relocation fixture requires one active block");
+  const [{ blockId }] = activeBlocks;
+
+  const firstInput = [
+    ...history,
+    seed.body.choices[0].message,
+    { role: "user", content: "SUMMARY_FIXTURE_FIRST: continue after the fold." },
+  ];
+  const first = await chat(cid, firstInput);
+  assert.equal(first.status, 200, first.text);
+  const firstMessages = capturedMessages();
+  const firstPlacement = outboundPlacement(firstMessages);
+  assert(firstPlacement.summaryIndex < firstPlacement.callIndex, "the first folded request must place the summary before the tool pair");
+  const reply = first.body.choices[0].message;
+
+  await stopProxy(proxy);
+  injectStoredSummary(sessionId, {
+    id: "acp_summary_" + blockId,
+    role: "system",
+    contentType: "text",
+    text: firstMessages[firstPlacement.summaryIndex].content,
+  }, reply);
+  proxy = await startProxy();
+
+  const followUp = { role: "user", content: "SUMMARY_FIXTURE_SECOND: continue after the restart." };
+  const secondInput = [...firstInput, reply, followUp];
+  const second = await chat(cid, secondInput);
+  assert.equal(second.status, 200, second.text);
+  const secondMessages = capturedMessages();
+  const secondPlacement = outboundPlacement(secondMessages);
+  const log = proxyLog().slice(logStart);
+  assert.match(log, /\[snapshot-render\] active: outbound prefix/);
+  assert.doesNotMatch(log, /\[snapshot-render\] legacy fallback/);
+  assert.equal(secondMessages.length, firstMessages.length + 2, "the second request must append exactly two messages");
+  const [assistant, user] = secondMessages.slice(-2);
+  assert(assistant.role === reply.role && assistant.content.includes(reply.content), "the reply must be appended");
+  assert(user.role === followUp.role && user.content.includes(followUp.content), "the follow-up must be appended");
+  // Serialize a slice so the array's closing bracket is in the same position.
+  const prefixIdentical = JSON.stringify(secondMessages.slice(0, firstMessages.length)) === JSON.stringify(firstMessages);
+  console.log("stored summary evidence: " + JSON.stringify({ firstPlacement, secondPlacement, prefixIdentical }));
+  assert.equal(secondPlacement.summaryIndex, firstPlacement.summaryIndex, "a stored summary must stay at the original wire position");
+  assert(prefixIdentical, "the first folded request's serialized messages must be an exact prefix of the second");
+}
 
 const evidence = {};
 try {
@@ -201,6 +328,7 @@ try {
     assert(heldAfterRestart, "turn three after a restart must stay folded: forwarded=" + evidence.turn3ForwardedBytes + " B, repeats=" + evidence.turn3HistoryRepeats);
     assert(clean, "no block-unanchored/legacy fallback may appear: " + JSON.stringify(evidence));
     console.log("\nOK fold seam held: turn two " + evidence.turn2ForwardedBytes + " B of " + evidence.turn2IncomingBytes + " B (" + evidence.turn2HistoryRepeats + " raw history repeats), after restart " + evidence.turn3ForwardedBytes + " B; 0 fallbacks");
+    await checkStoredSummaryPrefix();
   } else {
     assert(!held || !clean, "the older build must reproduce the seam: " + JSON.stringify(evidence));
     console.log("\nREGRESSION reproduced: turn two forwarded " + evidence.turn2ForwardedBytes + " B with " + evidence.turn2HistoryRepeats + " raw repeats; block-unanchored=" + evidence.blockUnanchored + ", legacy fallback=" + evidence.legacyFallback);
