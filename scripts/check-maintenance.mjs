@@ -37,8 +37,10 @@ const rolloutFunctions = rolloutBuild.slice(
   rolloutBuild.indexOf("function rolloutDecisions("),
 );
 assert(rolloutPlan && rolloutFunctions.startsWith("function rolloutEnvName("), "R1 rollout resolver must be present");
+const rolloutHash = rolloutFunctions.match(/function rolloutBucket\([^)]*\)\{return (createHash\d*)\("sha256"\)/)?.[1];
+assert(rolloutHash, "R1 rollout bucket must use the bundled SHA-256 helper");
 const resolveRollout = new Function(
-  "createHash10",
+  rolloutHash,
   "BP_MAX",
   "const " + rolloutPlan + rolloutFunctions + "return resolveRollout;",
 )(createHash, 10000);

@@ -32,7 +32,7 @@ if (host) {
 const steps = host ? ["check-runtime", "check-ledger-runtime"] : [
   "check-maintenance", "check-release", "check-views", "check-fold-seam", "check-fold-matrix",
   "check-compaction-gate",
-  "check-image-card", "check-image-budget", "check-image-restore", "check-upstream-ux", "check-preflight", "check-storage", "smoke", "check-outbound-encoding", "check-restart", "check-wrapper", "check-e2e-mock",
+  "check-image-card", "check-image-budget", "check-image-restore", "check-upstream-ux", "check-preflight", "check-storage", "check-ref-integrity", "smoke", "check-outbound-encoding", "check-restart", "check-wrapper", "check-e2e-mock",
 ];
 for (const step of steps) {
   console.log("\n> " + step);

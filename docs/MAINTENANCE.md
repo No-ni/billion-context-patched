@@ -8,18 +8,18 @@
 
 | 来源 | 当前版本 / 提交 | 本仓库的关系 |
 | --- | --- | --- |
-| [billion-context](https://github.com/ranxianglei/billion-context) | manifest 0.1.216，固定主线提交 `8cdad29529b625c7222554a482a65063a8dc525b`，kernel 0.0.208 | 从固定干净源码重新构建，复制插件使用的七个上游产物；对代理 `dist/index.js` 重打 B1–B26 及 WAL 头修复，native agent 修正 WS 权威请求头并同步图片配置键，client 在合并前移除横幅；层和清单随同一基线复制。不是仅采用 v0.1.216 标签 |
+| [billion-context](https://github.com/ranxianglei/billion-context) | manifest 0.1.216，固定主线提交 `191af1927399009846e0741730f30ef7659ea901`，kernel 0.0.214 | 从固定源码重建七个产物，代理重打现行 B1–B28 与 WAL 文件头修复。native agent 保留 WS 请求头和图片配置补丁，合并后的客户端移除横幅 |
 | [dsh-plugin-model-request-accelerator](https://github.com/No-ni/dsh-plugin-model-request-accelerator) | 2.3.0，`e8c30af1f2b5cffa6749d032f0f296e17d4e26d0` | 来源未升级；2026-11-12 在 lib/index.js、lib/ledger.js 加本地账本生命周期与依赖寻址补丁，其余文件保留基线。补丁由 scripts/patch-accelerator.mjs 重打，客户端仍只改三个字面量 |
 | [yaml](https://github.com/eemeli/yaml) | 2.9.1，ISC | 从 2026-11-11 审计的 DSH settings 随附版本复制 Node runtime，仅清除 Document.js 一处行末空格；CLI 与运行期共用解析器，来源范围见 `vendor/yaml/SOURCE.md` |
 | [zod](https://github.com/colinhacks/zod) | 4.4.3，MIT | 原加速器清单里的嵌套依赖不会由根包装包自动安装。自带 Node ESM runtime，账本显式用相对路径导入，管理器与 CLI 均不依赖原版或 profile 残留；范围见 vendor/zod/SOURCE.md |
 
-bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。本轮从干净固定源码执行 `npm ci` 和 `npm run build`，复制插件使用的七个上游产物；代理/native/client 的差异均通过对应补丁器产生，外部输入不被 installer 改写。当前来源、适配、检查与边界见 [8cdad29 合并审计](audits/2026-11-24-upstream-8cdad29.md)；上一来源证据保留在 [0.7.0 上游整合审计](audits/2026-11-18-upstream-0.7.0.md) 与 [0.6.9 主线整合审计](audits/2026-11-15-upstream-integration.md)。不宣称跨机器二进制完全可复现；相同 manifest 版本可能对应不同主线提交，必须核对完整来源。
+bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 manifest 版本可以对应不同主线提交。当前来源、适配、检查与边界见 [191af192 合并审计](audits/2026-11-28-upstream-191af192.md)。[上一基线审计](audits/2026-11-24-upstream-8cdad29.md)
 
 ## 2. 实现与检查映射
 
-行为、默认值和拒绝条件只在 SPEC 维护；下表按稳定 ID 定位实现和验证。R1 和 B1–B27 的代理改动由 `scripts/patch-bili-build.mjs` 重打；其中 B25/B26 是上游主线未修的自修复，上游状态与合并复核方法见 [SELF-FIXES.md](SELF-FIXES.md)，B20 的客户端改动由 `scripts/patch-bili-client.mjs` 在构建时施加。`scripts/patch-bili-agent.mjs` 在完整 native factory 中修正 B7/W5 所需的 WS 会话身份请求头，并补齐 B16 的五项图片预算键与 IMG-12 的 `imageRestoreHostOffload` 开关登记。
+下表按稳定 ID 定位实现和验证。R1 和 B1–B28 的代理改动由 `scripts/patch-bili-build.mjs` 重打。B25、B26 和 B28 的上游复核方法见 [SELF-FIXES.md](SELF-FIXES.md)。B20 由 `scripts/patch-bili-client.mjs` 在构建时施加。`scripts/patch-bili-agent.mjs` 修正 B7/W5 的 WS 会话身份请求头，并登记 B16 的五项图片预算键和 IMG-12 的 `imageRestoreHostOffload` 开关。
 
-### bili：B1–B27
+### bili：B1–B28
 
 | ID | 实现位置 | 检查与覆盖边界 |
 | --- | --- | --- |
@@ -51,6 +51,7 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。本轮�
 | B25 | 步骤 24 的 catch 终止判定 + 步骤 26 的 OpenAI `finish_reason` 终止证据；真 abort 仍调用 `noteAbortedTurn` | `check-e2e-mock.mjs` 的 `clientCloseChecks()`：终止帧后关闭不记 abort、不触发 growth 吸收且 `[stream-trace]` 仍在；终止帧前关闭仍记 abort；上游 `issue5293`/`issue5415` 覆盖真 abort 路径不变 |
 | B26 | 步骤 25：失败 arm 的字符上界换算为 token（`Math.ceil(chars/3)`）后再与 `textEstimate` 比较 | `check-e2e-mock.mjs` 连续 500 的失败 arm 日志：N < 核心字符数/2 且 N ≥ `ceil(chars/3)`；真实 usage 到达后清除临时基线 |
 | B27 | 步骤 9b：`loadTranscriptBase` 在常驻尾巴被裁剪（`lastMessagesFolded` 或指针明显短于行数）时改用全量统一记录行；base id 比较保留 | `check-views.mjs` 折叠尾巴与裁剪指针两种情况渲染全量、未覆盖尾巴保留、`#` 后缀按 base 口径；`check-fold-seam.mjs`（真实代理 + 回环网关，注入裁剪尾巴）端到端断言下一轮仍发折叠视图且无回退；mock E2E 的真实压缩续轮断言首条请求已折叠；真实网关缓存命中需真机 |
+| B28 | `patches/ref-integrity.block.js` 与代理补丁器。事务内校验增量跳过的带引用行及其正文哈希（旧候选的仅存在性探针按迁移替换）。可查 `bili_ref_body_status` 获取单条引用状态，`bili_ref_integrity_alert` 获取当前检测到的缺失引用 | `check-storage.mjs` 用候选产物和真实 SQLite 验证首尾相同的中段改写、完整重存、历史删除、缺失诊断、原文重现和告警解除；`check-ref-integrity.mjs` 覆盖中段插入/删除/重排、同 ID 正文改写按哈希拒绝、前缀逐项核对、折叠尾巴、写失败回滚、跨会话隔离与告警去重 |
 
 IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保留 IMG-10/IMG-10a 的预算注入与卡片，以及 2026-11-22 按用户要求重新放开的 IMG-12（宿主退役占位还原）与 IMG-13（上传超限 413 兜底）。IMG-12/IMG-13 的实现位于 `patches/image-restore.block.js`，由 `scripts/patch-bili-build.mjs` 的步骤 22 插入；mock E2E 覆盖数组与合并字符串两种宿主形态、开关关闭保留占位、413 折叠一次重发（含泛化 `request_too_large` 与中文体积文案）、折叠失败时恢复请求计数与待发送视图，`check-image-restore.mjs` 覆盖还原缓存上限与开关；字符串比较忽略 accelerator 引用差异，只看可见文本与图片结构。旧检查 `check-image-retention.mjs`、`check-host-image-fallback.mjs` 已删除，历史审计仍可读。
 
@@ -70,7 +71,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 
 | ID | 实现位置 | 检查与覆盖边界 |
 | --- | --- | --- |
-| I1 | installer 的来源选择、自带 vendor/解析器与 build/out/profile；补丁器的 SQLite WAL 头修复与 512 层消息 JSON 深度保护 | `check-wrapper.mjs`；`check-storage.mjs` 的深层消息诊断、真实 WAL/rollback、100 字节有限读取、异常关闭与配置优先级；mock E2E 的默认 SQLite 冷恢复；升级核对七文件同基线 |
+| I1 | installer 的来源选择、自带 vendor/解析器与 build/out/profile；补丁器的 SQLite WAL 头修复与 512 层消息 JSON 深度保护 | `check-wrapper.mjs`；`check-storage.mjs` 的深层消息诊断、真实 WAL/rollback、100 字节有限读取、异常关闭与配置优先级、每 20 次写入的 PASSIVE checkpoint 节拍与读者阻塞时保存不失败；mock E2E 的默认 SQLite 冷恢复；升级核对七文件同基线 |
 | I2 | installer 的临时候选、检查后替换和清理 | `check-wrapper.mjs` 坏候选不覆盖；不宣称整个多文件安装有事务原子性 |
 | I3 | `lib/profile.js`、`lib/merge.js` 与 installer | wrapper 检查 CLI 迁移，runtime 检查锁/并发/回滚/重载失败；完整管理器安装需真机 |
 | I4 | `lib/defaults.js`、`lib/profile.js` 与 installer | wrapper 检查纯规则/CLI，runtime 检查实际 SettingsForms；真实 br 回执需网关 |
@@ -82,7 +83,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 
 1. 按根 [AGENTS.md](../AGENTS.md) 和 SPEC 第 7 节完整读规范，记录工作树、当前来源、候选完整提交与全部稳定条款。选定两个来源各自的版本，不直接覆盖唯一 vendor。
 2. 在独立目录检出选定 bili 提交，按其流程执行 `npm ci`、`npm run build`，记录提交、Node/npm 和构建命令。先看上游差异，再对候选运行 `node scripts/patch-bili-build.mjs <新目录>/dist/index.js` 和 `node scripts/patch-bili-agent.mjs <新目录>/dist/agent/dsh-native.js`。保留干净来源以便块修改后重新应用，客户端由 installer 合并时修改。
-3. 逐项核对 B1–B27 和 IMG-01–IMG-13（B12–B15、B17 的行为与 IMG-01–IMG-09、IMG-11 已删除，只核对剩余项，含 IMG-12/IMG-13）。任何 skipped、缺锚点或行为变化均须判明，步骤 6/7 现在对不兼容锚点直接失败，B1 检查现有 helper 体是否与源一致；仍不能只看退出码。上游等价替代须记录对应提交及输入、配置、降级边界，保留稳定编号。
+3. 逐项核对 B1–B28 和 IMG-01–IMG-13，包括已废弃的图片行为以及仍受支持的图片预算、还原与 413 处理。排查每项跳过、缺锚点或行为变化。上游等价替代须记录对应提交及输入、配置、降级边界，保留稳定编号。
 4. 若升级加速器，显式选定提交并传 `--accelerator <目录>`；省略优先本仓库 vendor，不等于自动升级。不得把来源功能记成本项目新增。
 5. 选定来源完整复制后构建候选：
 
@@ -150,7 +151,7 @@ node scripts/check-all.mjs --offline
 
 | 入口 | 范围 | 环境要求 |
 | --- | --- | --- |
-| `node scripts/check-all.mjs --offline` / `npm run check` | 17 个入口，覆盖文档/条款、版本、views、折叠续轮、折叠边界矩阵、压缩闸门、图片及宿主退役兜底、图像卡与宿主预算、UX、preflight、storage、smoke、outbound-encoding、restart、wrapper 和完整 mock E2E | 无用户 profile/真实模型/外网访问；会开本机端口、临时 SQLite/配置和模拟 HTTP/SSE/WS 网关，并使用系统编码器 |
+| `node scripts/check-all.mjs --offline` / `npm run check` | 18 个入口，覆盖文档/条款、版本、views、折叠续轮、折叠边界矩阵、压缩闸门、图片及宿主退役兜底、图像卡与宿主预算、UX、preflight、storage、引用完整性、smoke、outbound-encoding、restart、wrapper 和完整 mock E2E | 无用户 profile/真实模型/外网访问；会开本机端口、临时 SQLite/配置和模拟 HTTP/SSE/WS 网关，并使用系统编码器 |
 | `node scripts/check-all.mjs --host --host-modules /path/to/dsh/node_modules` | runtime、ledger-runtime | 固定使用 `@deepseek-ai/dsh@0.2.2-rc.5`；入口会先核对 `@deepseek-ai/dsh/package.json`，版本不符会立即报错；真实 DSH 的 Cordis/Loader/Settings/Storage/atomic-write 等模块；Node `registerHooks` 所需版本见 engines；缺模块是未运行或失败，不是通过 |
 | 真实 DSH | UI、整机重载、冷加载/切模型、模型/网关与缓存 | 单独授权和记录；不作为离线自动检查的隐含结论 |
 

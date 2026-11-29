@@ -51,6 +51,17 @@ export async function startGateway() {
         const event = { id: `chat_mock_${number}`, object: "chat.completion.chunk", model: body.model, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [toolCall] }, finish_reason: "tool_calls" }], usage };
         res.end(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`); return;
       }
+      // An empty terminal turn: only thinking is streamed, then a clean stop with
+      // no visible text and no tool calls. This is the shape the degenerate-turn
+      // retry exists for.
+      if (step?.kind === "empty") {
+        if (!body.stream) throw new Error("the local empty-turn plan requires an actual streaming request");
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const thinkingEvent = { id: `chat_mock_${number}`, object: "chat.completion.chunk", model: body.model, choices: [{ index: 0, delta: { role: "assistant", reasoning_content: step.thinking ?? "MOCK_EMPTY_THINKING" }, finish_reason: null }] };
+        const terminalEvent = { id: `chat_mock_${number}`, object: "chat.completion.chunk", model: body.model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage };
+        res.end(`data: ${JSON.stringify(thinkingEvent)}\n\ndata: ${JSON.stringify(terminalEvent)}\n\ndata: [DONE]\n\n`);
+        return;
+      }
       if (req.url.includes("responses")) {
         const response = { id: `resp_mock_${number}`, object: "response", status: "completed", model: body.model, output: [{ id: `msg_mock_${number}`, type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }], usage: { input_tokens: inputTokens, output_tokens: 8, total_tokens: inputTokens + 8, input_tokens_details: { cached_tokens: cachedTokens } } };
         if (body.stream) {

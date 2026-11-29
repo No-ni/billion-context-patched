@@ -1093,9 +1093,13 @@ if (!text.includes(TUNNEL_DENIAL_NEW)) replaceOnce("model tunnel DNS failure", T
 
 // I1: inspect only the SQLite header, without opening a database lock or
 // synchronously materializing the entire database. WAL uses 2 in both bytes.
-editFunction("SQLite WAL header", "dbFileIsAlreadyWal", body => editInside("SQLite WAL header", body,
-  'function dbFileIsAlreadyWal(dbPath){try{const head=readFileSync7(dbPath);return head.length>=100&&head[18]===0&&head[19]===2}catch{return false}}',
-  'function dbFileIsAlreadyWal(dbPath){const fs=require("node:fs");let fd;try{fd=fs.openSync(dbPath,"r");const head=Buffer.alloc(100);return fs.readSync(fd,head,0,100,0)===100&&head[18]===2&&head[19]===2}catch{return false}finally{if(fd!==void 0)try{fs.closeSync(fd)}catch{}}}'));
+editFunction("SQLite WAL header", "dbFileIsAlreadyWal", body => {
+  const upstream = /^function dbFileIsAlreadyWal\(dbPath\)\{try\{const head=readFileSync\d*\(dbPath\);return head.length>=100&&head\[18\]===0&&head\[19\]===2\}catch\{return false\}\}$/;
+  const patched = 'function dbFileIsAlreadyWal(dbPath){const fs=require("node:fs");let fd;try{fd=fs.openSync(dbPath,"r");const head=Buffer.alloc(100);return fs.readSync(fd,head,0,100,0)===100&&head[18]===2&&head[19]===2}catch{return false}finally{if(fd!==void 0)try{fs.closeSync(fd)}catch{}}}';
+  if (body === patched) return body;
+  if (!upstream.test(body)) throw new Error("SQLite WAL header: internal anchor moved");
+  return patched;
+});
 
 // ── 22. host image offloads keep the wire prefix, an upload-limit 413 folds once ──
 // DSH retires images inside dsh-compaction-image-offload before the adapter opens
@@ -1264,6 +1268,44 @@ if (text.includes(OPENAI_TERMINAL_PATCHED)) {
 } else {
   replaceOnce("openai terminal marker", OPENAI_TERMINAL_SITE, OPENAI_TERMINAL_PATCHED);
   console.log("openai terminal marker: patched");
+}
+
+// B28: a watermark cannot vouch for a ref-bearing interior slot whose
+// identity changed. Check it within the write transaction, then let the
+// existing full planner preserve the original body and rebuild its pointers.
+const deltaClaim = 'return{...finishPlan(session,byRawRef,log2,pluginSnapshotSeqs,tailSeqs),__biliRefPrefix:tail.slice(0,trustedLen).flatMap((message,i)=>{const ref=byRawRef[message.id];return ref&&ref!=="BLOCKED"?[[trustedTailSeqs[i],message.id,splitMediaContent(serializeForStore(message)).hash]]:[]})}';
+editFunction("ref body delta evidence", "planIngestDelta", body => {
+  // A build carrying the previous, presence-only evidence is migrated in place.
+  const previousClaim = 'return{...finishPlan(session,byRawRef,log2,pluginSnapshotSeqs,tailSeqs),__biliRefPrefix:tail.slice(0,trustedLen).flatMap((message,i)=>{const ref=byRawRef[message.id];return ref&&ref!=="BLOCKED"?[[trustedTailSeqs[i],message.id]]:[]})}';
+  if (body.includes(deltaClaim)) return body;
+  if (body.includes(previousClaim)) return body.replace(previousClaim, deltaClaim);
+  return editInside("ref body delta evidence", body,
+    'return finishPlan(session,byRawRef,log2,pluginSnapshotSeqs,tailSeqs)', deltaClaim);
+});
+
+const ingestHead = 'ingestSession(input,delta,opts,reanchor){const s3=input.session;const ok=this.db.transaction(';
+const guardedIngestHead = 'ingestSession(input,delta,opts,reanchor){const s3=input.session;let __biliRefGap;const ok=this.db.transaction(';
+const deltaGuard = 'else if(delta){const probe=this.probeIngestBoundary(s3.sessionId,delta.trustedSeq);';
+const guardedDelta = 'else if(delta){if(input.__biliRefPrefix?.length){const missing=__biliSkippedRefBody(this.db,s3.sessionId,input.__biliRefPrefix);if(missing!==void 0){log("warn",`[storage] ref-body delta refused session=${s3.sessionId} rawId=${missing} reason=trusted-prefix-body-mismatch; rebuilding full history`);return false}}const probe=this.probeIngestBoundary(s3.sessionId,delta.trustedSeq);';
+const ingestEnd = 'return true});if(ok)this.maybeCheckpointWal();return ok}snapWitnessProbe(';
+const guardedIngestEnd = '__biliRefGap=__biliCheckRefBodies(this.db,s3.sessionId);return true});if(ok){this.maybeCheckpointWal();if(__biliRefGap)log("warn",`[storage] ref-body gap session=${s3.sessionId} path=${delta?"delta":reanchor?"reanchor":"full"} plannedMessages=${input.messages.length} completeLog=${opts?.completeLog===true} refs=${JSON.stringify(__biliRefGap)}`)}return ok}snapWitnessProbe(';
+const refIntegrity = readFileSync(join(here, "patches", "ref-integrity.block.js"), "latin1");
+const freshSkipped = uniqueBlockSpan(refIntegrity, "ref body skipped probe", "function __biliSkippedRefBody(", { expression: true }).block;
+if (!text.includes("function __biliCheckRefBodies(")) {
+  replaceOnce("ref body helpers", "function planIngestDelta(", refIntegrity + "\nfunction planIngestDelta(");
+  replaceOnce("ref body ingest entry", ingestHead, guardedIngestHead);
+  replaceOnce("ref body trusted prefix guard", deltaGuard, guardedDelta);
+  replaceOnce("ref body post-save check", ingestEnd, guardedIngestEnd);
+} else {
+  // An earlier candidate shipped a presence-only probe; migrate it in place.
+  if (!text.includes(freshSkipped)) {
+    const staleSkipped = uniqueBlockSpan(text, "existing ref body skipped probe", "function __biliSkippedRefBody(", { expression: true }).block;
+    replaceOnce("ref body hash probe", staleSkipped, freshSkipped);
+    console.log("ref body hash probe: migrated to content-hash evidence");
+  }
+  if (![guardedIngestHead, guardedDelta, guardedIngestEnd].every(anchor => text.includes(anchor))) {
+    throw new Error("ref body integrity: partial patch");
+  }
 }
 if (changed) {
   // The harness loads this build as a module, and a script-mode check is not the

@@ -964,6 +964,45 @@ try {
     assert(failForwards.length >= 4, `each failing attempt must reach the upstream; saw ${failForwards.length} forwards`);
     const result = await chat("e2e-failure", [{ role: "user", content: "retry using the healthy local gateway" }]); assert.equal(result.status, 200, result.text);
   });
+
+  // An empty terminal turn is the degenerate shape the retry exists for: the
+  // upstream streams thinking and a clean stop, but no visible text and no tool
+  // call. One bounded re-send with the continuation nudge is allowed; a second
+  // degenerate answer must surface as an in-band stream error, never a loop.
+  await check("an empty terminal turn is retried once with the continuation nudge", async () => {
+    const mark = proxyLog().length;
+    const plan = gateway.planPath("/v1/chat/completions", [{ kind: "empty" }]);
+    const start = gateway.http.length;
+    let result;
+    try { result = await chat("e2e-empty-turn", [{ role: "user", content: "EMPTY_TURN_RETRY reach a conclusion" }], "off", randomUUID(), { stream: true }); }
+    finally { plan.cancel(); }
+    assert.equal(result.status, 200, result.text);
+    const forwards = gateway.http.slice(start);
+    assert.equal(forwards.length, 2, "one empty turn must cost exactly one bounded retry: " + result.text);
+    const nudge = "Your previous response ended without a tool call. Continue now";
+    assert(!JSON.stringify(forwards[0].body.messages).includes(nudge), "the first send must be the client's own turn");
+    assert(JSON.stringify(forwards[1].body.messages).includes(nudge), "the retry must carry the continuation nudge");
+    assert(result.text.includes("MOCK_REPLY_"), "the retried turn's visible answer must reach the client: " + result.text);
+    assert(!result.text.includes('"stream_error"'), "a recovered degenerate turn must not surface an in-band error: " + result.text);
+    const retried = proxyLog().slice(mark).split(/\r?\n/).filter(line => line.includes("[plugin] degenerate terminal turn (no usable output); retrying once with a continuation nudge"));
+    assert.equal(retried.length, 1, "exactly one retry must be logged:\n" + proxyLog().slice(mark));
+  });
+  await check("a repeatedly empty turn stops after one bounded retry and reports the degeneration in-band", async () => {
+    const mark = proxyLog().length;
+    const plan = gateway.planPath("/v1/chat/completions", [{ kind: "empty" }, { kind: "empty" }]);
+    const start = gateway.http.length;
+    let result;
+    try { result = await chat("e2e-empty-turn-stuck", [{ role: "user", content: "EMPTY_TURN_STUCK reach a conclusion" }], "off", randomUUID(), { stream: true }); }
+    finally { plan.cancel(); }
+    assert.equal(result.status, 200, result.text);
+    assert.equal(gateway.http.length - start, 2, "a second degenerate turn must not trigger another send: " + result.text);
+    assert(result.text.includes('"stream_error"'), "the stuck turn must surface an in-band stream error: " + result.text);
+    assert(result.text.includes("the turn degenerated again after the continuation nudge"), "the error must name the spent continuation nudge: " + result.text);
+    const message = /"message":"([^"]+)"/.exec(result.text);
+    assert(message && /[\u4e00-\u9fff]/.test(message[1]), "the client-visible error must stay in Chinese: " + result.text);
+    const gaveUp = proxyLog().slice(mark).split(/\r?\n/).filter(line => line.includes("degenerate terminal turn again after 1 continuation nudge"));
+    assert.equal(gaveUp.length, 1, "the give-up must be logged once:\n" + proxyLog().slice(mark));
+  });
   await check("an estimate-only overflow forwards once at #7537, while the side guard still refuses 413 locally", async () => {
     const start = gateway.http.length;
     // #7537 moved the size verdict upstream: the local estimate no longer refuses.
