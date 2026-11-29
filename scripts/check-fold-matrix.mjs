@@ -32,7 +32,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, request } from "node:http";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -200,23 +200,15 @@ function roleIndex(messages, text) {
 }
 
 // --- isolated SQLite inspection / injection --------------------------------
-function copyDb(label) {
-  const target = join(root, "inspect-" + label + "-" + randomUUID());
-  mkdirSync(target, { recursive: true });
-  for (const suffix of ["", "-wal", "-shm"]) {
-    const source = join(sessions, "index.db" + suffix);
-    if (existsSync(source)) copyFileSync(source, join(target, "index.db" + suffix));
-  }
-  return { database: new DatabaseSync(join(target, "index.db")), close() { this.database.close(); } };
-}
 function inspectSession(sessionId) {
-  const copy = copyDb("read");
+  const database = new DatabaseSync(join(sessions, "index.db"), { readOnly: true });
   try {
-    const row = copy.database.prepare("select tail_json from sessions where session_id = ?").get(sessionId);
-    const rows = copy.database.prepare("select seq, msg_id, role, kind, retired_at from messages where session_id = ? order by seq").all(sessionId);
+    database.exec("PRAGMA busy_timeout = 5000; BEGIN");
+    const row = database.prepare("select tail_json from sessions where session_id = ?").get(sessionId);
+    const rows = database.prepare("select seq, msg_id, role, kind, retired_at from messages where session_id = ? order by seq").all(sessionId);
     const tail = row ? JSON.parse(row.tail_json ?? "{}") : {};
     return { tail, tailSeqs: tail.tailSeqs ?? [], rows, summaryRows: rows.filter(entry => String(entry.msg_id).startsWith("acp_summary_")) };
-  } finally { copy.close(); }
+  } finally { database.close(); }
 }
 function sha256(value) { return createHash("sha256").update(value).digest("hex"); }
 function insertRow(database, sessionId, seq, message, tail) {

@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, request } from "node:http";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, copyFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -118,18 +118,10 @@ const keptToolResult = "FOLD_SEAM_KEEP_RESULT";
 const history = [];
 for (let i = 0; i < 16; i++) history.push({ role: i % 2 === 0 ? "user" : "assistant", content: marker + i + ": " + BODY.repeat(80) });
 const firstTurn = [...history, { role: "user", content: marker + "FINAL: acknowledge the completed history." }];
-let inspectSeen = 0;
 const inspectTail = id => {
-  // The live store runs in WAL mode: a bare index.db copy loses the newest
-  // commits, so copy the sidecars with it.
-  const target = join(root, "inspect-" + (++inspectSeen));
-  mkdirSync(target, { recursive: true });
-  for (const suffix of ["", "-wal", "-shm"]) {
-    const source = join(sessions, "index.db" + suffix);
-    if (existsSync(source)) copyFileSync(source, join(target, "index.db" + suffix));
-  }
-  const database = new DatabaseSync(join(target, "index.db"));
+  const database = new DatabaseSync(join(sessions, "index.db"), { readOnly: true });
   try {
+    database.exec("PRAGMA busy_timeout = 5000; BEGIN");
     const row = database.prepare("select tail_json from sessions where session_id = ?").get(id);
     const live = database.prepare("select count(*) as n from messages where session_id = ? and retired_at is null").get(id);
     const parsed = row ? JSON.parse(row.tail_json ?? "{}") : {};
