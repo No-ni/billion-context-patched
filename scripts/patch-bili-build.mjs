@@ -422,6 +422,43 @@ if (text.includes(BASE_WANTED)) {
   replaceOnce("folded-tail match", "if(wanted.has(rows[i].msgId))blockSeqs.add(rows[i].seq)", "if(wanted.has(rows[i].msgId)||__wantedBase.has(__biliBaseOfId(rows[i].msgId)))blockSeqs.add(rows[i].seq)");
   console.log("folded-tail base id: patched");
 }
+// 9c. Project the reconciled coverage onto client messages after an anchor miss.
+const CLIENT_FOLD_START = "function __biliClientRefIndex(";
+const CLIENT_FOLD_NEW_START = "function __biliClientFoldRef(";
+const CLIENT_FOLD_HELPER = readFileSync(join(here, "patches", "client-fold.block.js"), "utf8").trimEnd() + "\n";
+const CLIENT_FOLD_OLD_CALL = "const __biliClientFold=__biliClientFoldView(session,clientMsgs,deps);if(__biliClientFold)return __biliClientFold;";
+const CLIENT_FOLD_STAMP = "renderMsgs=stampEgressSeqs(getStore()?.egressOpLogStore(),sessionId,renderMsgs);judgeBaseline=renderMsgs!==msgs?renderMsgs:void 0;";
+const CLIENT_FOLD_OLD_PROJECT = "renderMsgs=__biliClientFoldAfterReconcile(session,renderMsgs,msgs,log2);";
+const CLIENT_FOLD_PROJECT = "renderMsgs=__biliClientFoldAfterReconcile(session,renderMsgs,msgs,log2,reconcileOutcome);";
+
+if (text.includes(CLIENT_FOLD_OLD_CALL)) replaceOnce("client-fold old call", CLIENT_FOLD_OLD_CALL, "");
+const clientFoldStart = text.includes(CLIENT_FOLD_NEW_START) ? CLIENT_FOLD_NEW_START : CLIENT_FOLD_START;
+if (text.includes(clientFoldStart)) {
+  const from = text.indexOf(clientFoldStart), to = text.indexOf("function parseRow(", from);
+  if (to <= from) throw new Error("client-fold: cannot locate the helper span");
+  const old = text.slice(from, to);
+  if (old !== CLIENT_FOLD_HELPER) replaceOnce("client-fold helpers", old, CLIENT_FOLD_HELPER);
+} else {
+  replaceOnce("client-fold helpers", "function parseRow(", CLIENT_FOLD_HELPER + "function parseRow(");
+}
+editFunction("client-fold logging", "legacyFor", body => editInside("client-fold logging", body,
+  'deps.log?.("debug",`[snapshot-render] legacy fallback (${reason})`);',
+  'if(reason!=="block-unanchored")deps.log?.("debug",`[snapshot-render] legacy fallback (${reason})`);'));
+const clientFoldLanes = [...text.matchAll(/maybeSnapshotView\(session,msgs,\{sessionId,pluginMode,log:log2\}\)[\s\S]*?(?=const foldCoveredBefore=)/g)];
+if (clientFoldLanes.length !== 4) throw new Error("client-fold: expected four HTTP render lanes");
+for (const [lane] of clientFoldLanes) {
+  const estimates = lane.match(/const\{tokens:tokenCount,source:tokenCountSource\}=effectiveTokenCount\(session,renderMsgs,[^;]+\);/g);
+  if (!lane.includes("reconcileFoldCoverage(session,msgs,") || estimates?.length !== 1 ||
+      lane.split(CLIENT_FOLD_STAMP).length !== 2) throw new Error("client-fold: render lane changed");
+  const [estimate] = estimates;
+  if (lane.endsWith(CLIENT_FOLD_PROJECT + CLIENT_FOLD_STAMP + estimate)) continue;
+  if (lane.includes(CLIENT_FOLD_PROJECT)) throw new Error("client-fold: partially patched render lane");
+  const withOutcome = lane.replace(";reconcileFoldCoverage(session,msgs,", ";const reconcileOutcome=reconcileFoldCoverage(session,msgs,");
+  replaceOnce("client-fold render lane", lane, withOutcome.replace(CLIENT_FOLD_OLD_PROJECT, "")
+    .replace(CLIENT_FOLD_STAMP, "").replace(estimate, "") +
+    CLIENT_FOLD_PROJECT + CLIENT_FOLD_STAMP + estimate);
+}
+console.log("client-fold: helpers and four render lanes verified");
 // 10. Verify complete prefixes and prove skipped-block raw coverage.
 // Upgrade existing patched builds as well as fresh upstream builds.
 const safety = readFileSync(join(here, "patches", "view-safety.block.js"), "utf8").trimEnd() + "\n";

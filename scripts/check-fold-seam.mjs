@@ -135,7 +135,7 @@ const injectTrimmedTail = id => {
     database.prepare("update sessions set tail_json = ? where session_id = ?").run(JSON.stringify({ tailSeqs: seqs, tailFolded: true, pluginSnapshotSeqs: [] }), id);
   } finally { database.close(); }
 };
-function injectStoredSummary(sessionId, summary, reply) {
+function injectStoredSummary(sessionId, summary, reply, blockWithoutAnchor) {
   const database = new DatabaseSync(join(sessions, "index.db"));
   try {
     database.exec("BEGIN IMMEDIATE");
@@ -164,6 +164,16 @@ function injectStoredSummary(sessionId, summary, reply) {
       tail.tailSeqs.push(seq);
     }
     database.prepare("UPDATE sessions SET tail_json = ? WHERE session_id = ?").run(JSON.stringify(tail), sessionId);
+    if (blockWithoutAnchor) {
+      const changed = database.prepare(`
+        UPDATE messages SET msg_id = 'old-render-id-' || seq
+        WHERE session_id = ? AND msg_id IN (
+          SELECT value FROM blocks, json_each(blocks.payload_json, '$.effectiveMessageIds')
+          WHERE blocks.session_id = ? AND blocks.block_id = ?
+        )
+      `).run(sessionId, sessionId, blockWithoutAnchor);
+      assert(changed.changes > 0, "the fixture must replace persisted IDs of covered messages");
+    }
     database.exec("COMMIT");
   } finally { database.close(); }
 }
@@ -192,8 +202,8 @@ function capturedMessages() {
   return messages;
 }
 
-async function checkStoredSummaryPrefix() {
-  const cid = "fold-stored-summary";
+async function checkStoredSummaryPrefix(anchorMiss = false) {
+  const cid = anchorMiss ? "fold-client-fallback" : "fold-stored-summary";
   const logStart = proxyLog().length;
   const foldable = Array.from({ length: 6 }, (_, index) => ({
     role: index % 2 === 0 ? "user" : "assistant",
@@ -238,7 +248,7 @@ async function checkStoredSummaryPrefix() {
     role: "system",
     contentType: "text",
     text: firstMessages[firstPlacement.summaryIndex].content,
-  }, reply);
+  }, reply, anchorMiss ? blockId : undefined);
   proxy = await startProxy();
 
   const followUp = { role: "user", content: "SUMMARY_FIXTURE_SECOND: continue after the restart." };
@@ -250,6 +260,11 @@ async function checkStoredSummaryPrefix() {
   const log = proxyLog().slice(logStart);
   assert.match(log, /\[snapshot-render\] active: outbound prefix/);
   assert.doesNotMatch(log, /\[snapshot-render\] legacy fallback/);
+  if (anchorMiss) {
+    assert.match(log, /\[snapshot-render\] client-fold fallback: carried=1 dropped=6/);
+    assert.doesNotMatch(log, /re-prepared once after block-unanchored/);
+    assert.doesNotMatch(JSON.stringify(secondMessages), /SUMMARY_FIXTURE_OLD_/);
+  }
   assert.equal(secondMessages.length, firstMessages.length + 2, "the second request must append exactly two messages");
   const [assistant, user] = secondMessages.slice(-2);
   assert(assistant.role === reply.role && assistant.content.includes(reply.content), "the reply must be appended");
@@ -258,7 +273,9 @@ async function checkStoredSummaryPrefix() {
   const prefixIdentical = JSON.stringify(secondMessages.slice(0, firstMessages.length)) === JSON.stringify(firstMessages);
   console.log("stored summary evidence: " + JSON.stringify({ firstPlacement, secondPlacement, prefixIdentical }));
   assert.equal(secondPlacement.summaryIndex, firstPlacement.summaryIndex, "a stored summary must stay at the original wire position");
-  assert(prefixIdentical, "the first folded request's serialized messages must be an exact prefix of the second");
+  const firstDifference = firstMessages.findIndex((message, index) => JSON.stringify(message) !== JSON.stringify(secondMessages[index]));
+  assert(prefixIdentical, "folded prefix changed at message " + firstDifference + ": " +
+    JSON.stringify([firstMessages[firstDifference], secondMessages[firstDifference]]).slice(-1100));
 }
 
 const evidence = {};
@@ -321,6 +338,7 @@ try {
     assert(clean, "no block-unanchored/legacy fallback may appear: " + JSON.stringify(evidence));
     console.log("\nOK fold seam held: turn two " + evidence.turn2ForwardedBytes + " B of " + evidence.turn2IncomingBytes + " B (" + evidence.turn2HistoryRepeats + " raw history repeats), after restart " + evidence.turn3ForwardedBytes + " B; 0 fallbacks");
     await checkStoredSummaryPrefix();
+    await checkStoredSummaryPrefix(true);
   } else {
     assert(!held || !clean, "the older build must reproduce the seam: " + JSON.stringify(evidence));
     console.log("\nREGRESSION reproduced: turn two forwarded " + evidence.turn2ForwardedBytes + " B with " + evidence.turn2HistoryRepeats + " raw repeats; block-unanchored=" + evidence.blockUnanchored + ", legacy fallback=" + evidence.legacyFallback);

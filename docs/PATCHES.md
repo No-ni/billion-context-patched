@@ -1052,3 +1052,21 @@ if (res.destroyed || res.writableEnded) {
 `check-views.mjs` 覆盖锚点前、锚点后及客户端尾部的同 ID 摘要、工具对顺序、过滤后的 `tailStart` 和两轮拼接前缀。`check-fold-seam.mjs` 在第一轮折叠出站后向隔离 SQLite 写入位于旧工具对之后的同 ID 摘要行，再通过真实代理向回环网关发送第二轮。0.8.2 的摘要从第 3 条挪到第 8 条，前缀发生变化。候选版两轮各发一份摘要，均在第 3 条，工具调用与结果配对，第二轮的旧消息逐字节一致且仅追加两条消息。`check-fold-matrix.mjs` 用同一代理/网关覆盖 fold 后两轮、fastpath、fork、流式中断、重启、重复摘要位置、多块与退役、纯追加/编辑；候选 8/8，0.8.2 为 5/8（前缀、fork 父锚点、重复摘要位置失败）。详细验证见[本轮审计](audits/2026-11-27-summary-placeholder-dedupe.md)。
 
 去重范围为本轮实际生成锚点的活动块。退役块保留其存储摘要。真实网关缓存命中仍需真机确认。
+
+## 43. 2026-11-30：锚不上时从客户端重建折叠视图（B29）
+
+**现象**：`session-384e9aab`（deepseek-v4.1-flash，154 步、4 轮）在 00:25:11 一次 `compress`（`m00001–m00286` + `m00288–m00395`，92% 活上下文，`degenerate-fold` 警告）之后，出站 body 每两次请求互换：136–245 KiB（35,707–65,272 tok）与 793–870 KiB（233,384–254,107 tok），到会话结束共 8 个周期。统计 requests 154 / inputTokens 21,029,245 / tokensSaved 0。
+
+**日志证据**：坏请求各两条 `[snapshot-render] legacy fallback (block-unanchored)`，随后 `[snapshot-recovery] re-prepared once after block-unanchored; rendered=false`；每个请求都有 `[fold-reconcile] resent history drifted: 391 covered id(s) missing — reanchored 391 (391 positional, 0 by toolCallId, 0 by normalized identity)`；坏请求 `path=full plannedMessages=420 refs={missing:407,newMissing:387}`，好请求 `path=reanchor plannedMessages=4`。
+
+**根因**：消息 id 是内容哈希（`h_<16hex>`）。宿主重渲染历史里的消息后，统一存储的行仍带上一轮哈希，`loadTranscriptBase` 的 `blockSeqs.size===0` 判 `block-unanchored`，`legacyFor` 直接 `return clientMsgs`。折叠标记兜不住：`snapshotMessages` 无条件写 `lastMessagesFolded=false`，只有 `wpHit` 命中才置回真；本次 `watermark fastpath miss (seed-stale)`，落库 `tailFolded=false`、`tailSeqs` 456 条且转位（`[417..424]+[8..411]+[414..465]`，缺 0–7/412/413），B27 的 `seqs.length*2<bySeq.size` 判据（912>466）同样不成立。
+
+**为什么是两步周期**：全量请求把整份历史重新 ingest，下一次请求能锚上并发折叠视图；折叠视图那次只写 4 条尾巴，下一次又锚不上。
+
+**修复（步骤 9c，`patches/client-fold.block.js`）**：HTTP 快照锚定失败且 sticky 无法复用时，在现有折叠对账完成后，从客户端列表按块的 `effectiveMessageIds` 精确选取覆盖消息。引用区间只用于核对位置，接受运行时的 `mNNNNN` 与数字格式。引用重分配时以实际覆盖 ID 定位。只有完整的本轮重锚可证明尚未编号的替换 ID。
+
+各活动块必须有可用摘要，每块在最后一个覆盖位置使用和正常快照相同的 `acp_summary_<blockId>` 占位。现有摘要位置去重，保留的同 ID 消息沿用已存时间戳。四个 HTTP 入口均在出站估算前应用视图，成功后设置 `snapshotRenderTailStart`。证据不足时进入既有降级和恢复流程。
+
+**验证**：`check-client-fold.mjs` 验证覆盖判断和四个入口的顺序，`check-fold-seam.mjs` 在 SQLite 存量 ID 与覆盖 ID 故意错开后验证出站摘要、工具调用结果及前缀字节。详见[审计](audits/2026-11-30-fold-client-fallback.md)。
+
+**未替代的历史**：0.8.1 的「按覆盖区间在行集合里再找一次」仍保持删除（那一条读的仍是被裁剪的行）；本条换的是数据源（客户端消息），不是恢复旧判据。

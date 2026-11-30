@@ -5,13 +5,14 @@
 - **上游已提供等价实现**：删除对应的补丁步骤（锚点被上游改动时补丁器会直接失败，不会静默跳过），在 [MAINTENANCE.md](MAINTENANCE.md) 中把实现位置改为上游来源，并把下表对应行标为「已被上游 \`<提交>\` 替代」。保留审计记录，不删除本文。
 - **上游仍未修复**：保留补丁步骤，按「合并时复核」列在候选构建上重新验证，并把新的上游基线写进本页。
 
-2026-11-28 在固定上游 `191af192` 上复核。B25 和 B26 仍需本地补丁。B28 的上游差异与事故证据见 [191af192 合并审计](audits/2026-11-28-upstream-191af192.md)。下表行号沿用 2026-11-24 基线 `3afa91562`。
+2026-11-28 在固定上游 `191af192` 上复核。B25 和 B26 仍需本地补丁。B28 的上游差异与事故证据见 [191af192 合并审计](audits/2026-11-28-upstream-191af192.md)。2026-11-30 追加复核：B29 仍需本地补丁，证据见[折叠后渲染退回原文审计](audits/2026-11-30-fold-client-fallback.md)。下表行号沿用 2026-11-24 基线 `3afa91562`。
 
 | 编号 | 条款 | 症状 | 根因（上游位置，2026-11-24 基线） | 本地修复 | 上游状态 | 合并时复核 |
 | --- | --- | --- | --- | --- | --- | --- |
 | SF-01 | B25 | DSH 客户端拿到终止帧后立即断开，bili 把这类正常收尾记成 `client aborted mid-stream`，并对已完成的回合执行 `noteAbortedTurn` → `absorbAbortedTurnGrowth` 把 nudge 的 growth 参考点抬到最新 meter，growth 门长期为 0，提醒只剩 0.7 的 ESC 门在触发 | `src/plugin.ts` 的 catch 只用连接状态判断：`if(res.destroyed\|\|res.writableEnded){…;if(session)noteAbortedTurn(session);…}`（基线 :4156、:5243 两处）；另外 OpenAI 风格 SSE 只在 `[DONE]` 置 `sawTerminal`，`finish_reason` 帧只置 `isTerminal`（compare 中 `processOpenai` 与 `processGoogle` 不对称），客户端恰好在 `finish_reason` 帧后挂断时终止证据缺失 | 补丁步骤 24（catch 以 `sawTerminal` 分类，真 abort 仍记 `noteAbortedTurn`）+ 步骤 26（OpenAI `finish_reason` 帧同时置 `sawTerminal`，与 Google 路径对齐） | 未修。基线 master 两处仍是裸 `noteAbortedTurn`，无终止判定；相关 issue #4059 与 PR #4062（终止帧之后不再报 truncation）仍未合并 | 用下方命令确认两处 catch 已带终止判定、`processOpenai` 与 `processGoogle` 对称；上游若改用它自己的判定，删除步骤 24/26 并把 e2e 断言改为上游日志 |
 | SF-02 | B26 | 上游/网络失败时 `armFailureShrink` 用字符数当作 token 数武装应急缩窗，约 3 倍放大（实测 659,983 vs 真实 217K），`lastInputTokens` 被抬到不可能的值，诊断与后续预检都按假基线工作 | `src/server.ts` 的 `outboundPayloadBreakdown`：`const armEstimate=Math.max(textEstimate,estimateCoreMessagesUpper(msgs))+overheadEstimate+imageTokens;`，而 `estimateCoreMessagesUpper` 在 `src/preflight.ts` 返回的是 `chars` 字符数（不是 token） | 补丁步骤 25：`Math.ceil(estimateCoreMessagesUpper(msgs)/3)`，把字符质量换算回 token 上界；CJK 由 `defaultCountTokens` 精确计价并已由 `textEstimate` 承载 | 未修。同一口径问题见上游 issue #7201（首个请求的压缩计量按字符计）；PR #5501 只是拒绝 estimate 级 arm，没有换口径 | 用下方命令确认 `armEstimate` 仍以字符为界且未自带 token 换算；上游若改为 token 口径或增加证据等级，删除步骤 25 并核对 `armFailureShrink` 的门槛语义 |
 | SF-03 | B26 附属 | 自修复的测试替身（mock 网关的 `hold` 计划）只用于本地 e2e，不改变产品行为 | — | `scripts/fixtures/e2e-mock/gateway.mjs` 的 `hold` 步骤 + `scripts/check-e2e-mock.mjs` 的 `clientCloseChecks()` 三个用例 | 不适用 | 上游 e2e 若覆盖同类场景，优先复用上游用例并删除本地替身 |
+| SF-05 | B29 | 宿主重渲染后，折叠视图与全量原文出站交替出现（本机 136–245 KiB 与 793–870 KiB 交替 8 个周期） | `loadTranscriptBase` 找不到块覆盖 ID 后返回 `block-unanchored`，sticky 也失效时 `legacyFor` 返回客户端原文。该渲染早于折叠对账 | 步骤 9c 在 HTTP 折叠对账后按 `effectiveMessageIds` 从客户端重建，证据不足时继续原降级 | 固定上游 `191af192` 无此兜底 | 复跑 `check-client-fold.mjs` 和 `check-fold-seam.mjs`。上游若提供等价重建，移除步骤 9c 并登记等价来源 |
 | SF-04 | B28 | 引用有编号，但 SQLite 无正文、无摘要覆盖也无明确历史移除状态 | 增量保存可跳过通过首尾检测的整个历史段，引用按完整账本独立写入。上游正文检查为正文到引用的单向检查 | 校验跳过位置、改走完整保存，并检查每条引用的正文状态 | 固定上游 `191af192` 无等价保护 | 复跑 `check-storage.mjs`，确认历史段中间变化、完整重存和缺口告警 |
 
 ## 复核命令
