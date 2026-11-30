@@ -13,10 +13,10 @@
 
 ## 安装与更新
 
-在 DSH 插件商店安装 **bili-context-patch**，随后启用。也可在「设置 → 插件」使用 GitHub 安装源：
+从 DSH Market 的[发行目录](https://raw.githubusercontent.com/No-ni/billion-context-patched/main/market/plugins.json)安装 **bili-context-patch**，随后启用。也可在「设置 → 插件」使用 GitHub Release 安装地址：
 
 ```text
-github:No-ni/billion-context-patched
+https://github.com/No-ni/billion-context-patched/releases/latest/download/bili-context-patch.tgz
 ```
 
 包内携带上游运行文件和必要解析器，无需先安装原版插件。

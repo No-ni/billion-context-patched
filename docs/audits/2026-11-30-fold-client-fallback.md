@@ -1,7 +1,7 @@
 # 折叠后渲染退回原文（B29）
 
 - 日期：2026-11-30
-- 反例会话：`session-384e9aab-cfd4-40c6-8094-7b8fe90ffcca`（cwd `/Users/senno/Project/aliyun`，deepseek-v4.1-flash，154 步、4 轮）
+- 反例会话：`session-384e9aab`（deepseek-v4.1-flash，154 步、4 轮）
 - 结论：块 id 是内容哈希；宿主重渲染历史后存储行仍是上一轮的哈希，块匹配不到行，`loadTranscriptBase` 判 `block-unanchored`，`legacyFor` 把客户端整段原始历史发出去。折叠视图与全量原文每两次请求互换一次，上下文读数因此锯齿。
 
 ## 1. 现象

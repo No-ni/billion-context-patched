@@ -7,6 +7,17 @@ import { fileURLToPath } from "node:url";
 
 export const root = fileURLToPath(new URL("../", import.meta.url));
 export const stableVersion = version => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) && version.split('.').every(part => Number.isSafeInteger(Number(part)));
+export function marketReleaseAsset(manifest, catalog) {
+  assert.equal(catalog.plugins?.length, 1, "the plugin's Market catalog must have one entry");
+  const entry = catalog.plugins[0];
+  const repo = "https://github.com/No-ni/billion-context-patched";
+  const asset = manifest.name + ".tgz";
+  assert.equal(entry.name, manifest.name, "Market and package names differ");
+  assert.equal(entry.url, repo, "Market entry must identify the release repository");
+  assert.equal(entry.npm ?? null, null, "Market installation must use the GitHub Release");
+  assert.equal(entry.tarball, repo + "/releases/latest/download/" + asset, "Market needs the same version-free asset in every release");
+  return asset;
+}
 export function releaseInfo(manifest, changelog, tag) {
   assert(stableVersion(manifest.version), "package version must be a stable three-part version");
   const sections = [...changelog.matchAll(/^## (.+)$/gm)];
@@ -26,13 +37,16 @@ export function releaseInfo(manifest, changelog, tag) {
   return { version: manifest.version, notes, unreleased };
 }
 export function currentRelease(tag) {
-  const info = releaseInfo(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")),
+  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const catalog = JSON.parse(readFileSync(new URL("../market/plugins.json", import.meta.url), "utf8"));
+  const info = releaseInfo(manifest,
     readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8"), tag);
+  const marketAsset = marketReleaseAsset(manifest, catalog);
   if (tag !== undefined) {
     const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
     assert.equal(git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`), git("rev-parse", "HEAD"), "tag must name the checked-out commit");
   }
-  return info;
+  return { ...info, marketAsset };
 }
 function selfCheck() {
   const manifest = { version: "1.2.3" }, text = "# 更新记录\n\n## Unreleased\n\n## 1.2.3 · 2026-11-12\n\n- 用户可见修复。\n\n## 1.2.2 · 2026-11-11\n\n- 旧修复。\n";
@@ -44,6 +58,13 @@ function selfCheck() {
   assert.throws(() => releaseInfo(manifest, pending, "v1.2.3"));
   assert.throws(() => releaseInfo(manifest, text.replace("- 用户可见修复。", "")));
   assert(!stableVersion("01.2.3") && !stableVersion("1.2.3-beta") && !stableVersion("99999999999999999.2.3"));
+  const packageManifest = { name: "bili-context-patch", version: "1.2.3" };
+  const url = "https://github.com/No-ni/billion-context-patched";
+  const entry = { name: packageManifest.name, url, tarball: url + "/releases/latest/download/bili-context-patch.tgz" };
+  assert.equal(marketReleaseAsset(packageManifest, { plugins: [entry] }), "bili-context-patch.tgz");
+  assert.equal(marketReleaseAsset({ ...packageManifest, version: "1.2.4" }, { plugins: [entry] }), "bili-context-patch.tgz");
+  assert.throws(() => marketReleaseAsset(packageManifest, { plugins: [{ ...entry, tarball: entry.tarball.replace(".tgz", "-1.2.3.tgz") }] }));
+  assert.throws(() => marketReleaseAsset(packageManifest, { plugins: [{ ...entry, tarball: entry.tarball.replace("/latest/download/", "/download/v1.2.3/") }] }));
 }
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   selfCheck();

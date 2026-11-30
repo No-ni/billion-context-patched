@@ -751,6 +751,122 @@ async function nudgeCompressionChecks() {
   } finally { await applyConfiguration(baseConfiguration); }
 }
 
+// The November 30 DSH session started with five stamped non-system messages.
+// The next requests appended tool pairs, each split into three core messages.
+async function watermarkIdentityChecks() {
+  const configuration = {
+    ...baseConfiguration, debug: true,
+    rollout: { ...baseConfiguration.rollout, features: {
+      ...baseConfiguration.rollout.features, pluginFullResendWatermark: true, pluginMsgIdIncremental: false,
+    } },
+    compress: { ...baseConfiguration.compress, nudgeGrowthTokens: 500, requireNudge: true },
+  };
+  const cid = "session-e2e-watermark-identity";
+  const history = [{ role: "system", content: "NUDGE_GATE_USAGE_BASELINE" }];
+  for (let i = 0; i < 5; i++) history.push({ role: "user", content: "WATERMARK_SEED_" + i });
+  const keepCall = "call_watermark_keep";
+  const addPair = (id, text) => {
+    const index = history.length;
+    history.push(
+      { role: "assistant", content: null, reasoning_content: "Reasoning for " + id, tool_calls: [
+        { id, type: "function", function: { name: "run_code", arguments: "{}" } },
+      ] },
+      { role: "tool", tool_call_id: id, content: text },
+    );
+    return { assistant: "host-" + index, result: "host-" + (index + 1) };
+  };
+  let previousCount = 0;
+  async function send() {
+    const offset = proxyLog().length;
+    const ids = history.map((_, index) => "host-" + index);
+    const watermark = previousCount ? {
+      "x-bili-pf-count": String(previousCount),
+      "x-bili-pf-tail-ids": ids.slice(previousCount - 1).join(","),
+    } : {};
+    const response = await json(active.port, "/bili/" + gateway.origin + "/v1/chat/completions", {
+      model: "mock-model", max_tokens: 256, stream: true, messages: history, biliMsgIds: ids.slice(1),
+      tools: [{ type: "function", function: { name: "run_code", parameters: { type: "object" } } }],
+    }, { ...pluginHeaders(cid), "x-bili-plugin": "dsh", "x-bili-plugin-agent": "dsh", ...watermark });
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.headers["x-bili-pf-seq"], String(history.length));
+    if (previousCount) assert.match(proxyLog().slice(offset), /fastpath HIT/);
+    previousCount = history.length;
+    return gateway.http.at(-1);
+  }
+  const refs = (...ids) => database(sessions, db => ids.map(id => db.prepare(
+    "SELECT r.ref FROM refs r JOIN messages m ON m.session_id = r.session_id AND m.msg_id = r.raw_id " +
+    "WHERE r.session_id = ? AND r.raw_id = ? AND m.retired_at IS NULL",
+  ).get(cid, id)?.ref));
+  const nudgeCount = () => proxyLog().split(/\r?\n/).filter(line => line.includes("[" + cid + "] nudge INJECT T1:")).length;
+  const fold = async (startId, endId, summary) => {
+    assert.match(startId, /^m\d+$/);
+    assert.match(endId, /^m\d+$/);
+    const response = await tool(cid, "compress", { content: JSON.stringify([{ startId, endId, summary }]) });
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.body.blocksCreated, 1, response.text);
+  };
+  const oldToolIds = ["call_watermark_first", "call_watermark_second"];
+  const firstSummary = "WATERMARK_SUMMARY_FIRST";
+  const secondSummary = "WATERMARK_SUMMARY_SECOND";
+  try {
+    await applyConfiguration(configuration);
+    await send();
+    const first = addPair(oldToolIds[0], "First small tool result.");
+    await send();
+    const split = addPair(oldToolIds[1], "Second small tool result.");
+    await send();
+    assert(refs(split.assistant, split.assistant + "#p1", split.result).every(ref => /^m\d+$/.test(ref)),
+      "watermark storage must join the three split core IDs back to their refs before any fold");
+    for (let i = 0; i < 6; i++) {
+      const id = "call_watermark_old_" + i;
+      oldToolIds.push(id);
+      addPair(id, "Older tool output to compress. ".repeat(650));
+    }
+    const lastOld = "host-" + (history.length - 1);
+    addPair(keepCall, "WATERMARK_RETAINED_TOOL_RESULT");
+    history.push({ role: "user", content: "Prepare the first fold." });
+    await send();
+    history.push({ role: "assistant", content: "First measurement completed." }, { role: "user", content: "Continue the first fold." });
+    const beforeFirst = await send();
+    assert.equal(nudgeCount(), 1, "the first fold must use an injected T1 nudge");
+    await fold(...refs(first.assistant, lastOld), firstSummary);
+    history.push({ role: "assistant", content: "First fold applied." }, { role: "user", content: "Continue after the first fold." });
+    const afterFirst = await send();
+    assert(afterFirst.decoded.length < beforeFirst.decoded.length / 2, "the first folded request must shrink");
+    assert(afterFirst.decoded.includes(firstSummary));
+    assert(!afterFirst.body.messages.some(m => oldToolIds.includes(m.tool_call_id)));
+    const kept = afterFirst.body.messages.findIndex(m => m.tool_call_id === keepCall);
+    assert(kept > 0 && afterFirst.body.messages[kept - 1].tool_calls?.some(call => call.id === keepCall));
+    assert(afterFirst.body.messages[kept].content.includes("WATERMARK_RETAINED_TOOL_RESULT"));
+
+    const nextStart = "host-" + history.length;
+    const nextToolIds = [];
+    let beforeSecond;
+    let nextEnd;
+    for (let i = 0; i < 10 && nudgeCount() === 1; i++) {
+      const id = "call_watermark_new_" + i;
+      nextToolIds.push(id);
+      nextEnd = addPair(id, ("New tool output " + i + " for the independent second fold. ").repeat(350)).result;
+      await send();
+      history.push({ role: "assistant", content: "Tool output received " + i }, { role: "user", content: "Measure new history after the first fold " + i });
+      beforeSecond = await send();
+    }
+    assert.equal(nudgeCount(), 2, "new growth must produce its own T1 nudge");
+    const freshRefs = refs(nextStart, nextEnd);
+    assert(freshRefs.every(Boolean), `the second range must have both endpoints in storage (${nextStart}, ${nextEnd}: ${freshRefs})`);
+    await fold(...freshRefs, secondSummary);
+    history.push({ role: "assistant", content: "Second fold applied." }, { role: "user", content: "Continue after the second fold." });
+    const afterSecond = await send();
+    assert(afterSecond.decoded.length < beforeSecond.decoded.length / 2, "the second folded request must shrink");
+    for (const summary of [firstSummary, secondSummary]) {
+      assert.equal(afterSecond.body.messages.filter(message => typeof message.content === "string" && message.content.includes(summary)).length, 1);
+    }
+    assert(!afterSecond.body.messages.some(m => nextToolIds.includes(m.tool_call_id)), "the second fold must remove all covered tool results");
+    const keptAfterSecond = afterSecond.body.messages.findIndex(m => m.tool_call_id === keepCall);
+    assert(keptAfterSecond > 0 && afterSecond.body.messages[keptAfterSecond - 1].tool_calls?.some(call => call.id === keepCall));
+  } finally { await applyConfiguration(baseConfiguration); }
+}
+
 try {
   gateway = await startGateway(); env.BILI_ANNOUNCEMENTS_URL = gateway.origin + "/announcements";
   baseConfiguration = { upstream: gateway.origin, upstreamProxyMode: "direct", autoUpdate: false, advisoryCheck: false, releaseNotesCheck: false, remoteAnnouncementsUrl: gateway.origin + "/announcements", mitm: { enabled: false }, modelContextLimit: 1000000,
@@ -774,6 +890,7 @@ try {
     await applyConfiguration(baseConfiguration);
   });
   await check("one successful model compression per injected nudge, including partial and concurrent calls", nudgeCompressionChecks);
+  await check("watermark stores stamped split messages before two independently prompted folds", watermarkIdentityChecks);
   if (hasKvMigration) await check("real startup migrates the legacy affinity and conversation files into SQLite KV", async () => {
     const kv = await eventually(() => { const value = readKv(sessions); return value["prefix-affinity/v1"] && value["plugin-conversations/table"] ? value : false; }, "KV startup migration");
     assert(kv["prefix-affinity/v1"].entries.some(x => x.sessionId === "e2e-legacy-affinity" && x.tailHash === "legacy-tail"));

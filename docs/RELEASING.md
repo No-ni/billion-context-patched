@@ -46,18 +46,20 @@ git push --atomic origin main vX.Y.Z
 `.github/workflows/release.yml` 是包含新流程的版本的唯一发布者。标签推送触发，也可手动指定已有 tag 补全失败流程：
 
 ```sh
-gh workflow run release.yml --repo No-ni/billion-context-patched --ref main -f tag=vX.Y.Z
+gh workflow run release.yml --repo No-ni/billion-context-patched --ref vX.Y.Z -f tag=vX.Y.Z
 ```
 
 工作流依次：
 
 1. 检出标签，确认标签指向 HEAD、package/CHANGELOG/tag 一致且 Unreleased 为空。
 2. 构建最终产物、要求生成物无差异、运行全部 offline 检查。
-3. `git archive HEAD` 生成 `bili-context-patch-X.Y.Z.zip`（根目录为 `bili-context-patch/`），生成 SHA256SUMS 和从版本节提取的正文，只打包已提交文件，不夹带本机配置或临时目录。
-4. 新建草稿 Release，更新正文并上传 ZIP 与 SHA256SUMS；下载附件，比较清单并核验 ZIP 哈希，通过后再公开。
+3. 从标签生成 `bili-context-patch-X.Y.Z.zip`（根目录为 `bili-context-patch/`）和供 DSH Market 安装的 `bili-context-patch.tgz`（根目录为 `package/`）。核对 TGZ 内的包名与版本，生成 SHA256SUMS，并从版本节提取正文。归档只打包已提交文件。
+4. 新建草稿 Release，更新正文并上传 ZIP、TGZ 和 SHA256SUMS。重新下载两个附件核验哈希，通过后再公开。
 5. 已公开的相同版本重跑只校验已发布说明和附件，不覆盖；草稿允许补齐失败的上传。若公开附件与标签不一致则失败，先调查，不自动替换已公开文件。
 
 本地 `node scripts/package-release.mjs --tag vX.Y.Z` 可在干净标签上生成同样文件供核验，但不上传；输出目录 `release-artifacts/` 已忽略，不提交到 Git。版本脚本不会自行 fetch，第一步须确保 origin/main 新鲜。
+
+DSH Market 的 [发行目录](../market/plugins.json) 使用 `releases/latest/download/bili-context-patch.tgz`，固定文件名贯穿各版。发布门禁会拒绝带版本号的文件名、固定到某个标签的地址、包名不匹配以及缺失或校验失败的附件。公开目录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 独立维护，登记相同的 `tarball` 地址后，市场从最新发行标签读取版本。
 
 ## 5. 核验与失败收尾
 
@@ -68,7 +70,7 @@ git status --short --branch
 git ls-remote origin refs/heads/main refs/tags/vX.Y.Z 'refs/tags/vX.Y.Z^{}'
 ```
 
-等待本轮启动的所有检查和发布到明确最终状态；核对本地/远端提交、标签解引用、非草稿 Release、中文正文和 ZIP/SHA256SUMS。失败可按同一标签重跑，不能重打标签掩盖问题。受环境限制没有完成的检查与真实 DSH 未覆盖项如实写入审计。
+等待本轮启动的所有检查和发布到明确最终状态。核对本地/远端提交、标签解引用、非草稿 Release、中文正文、下载附件与 SHA256SUMS。失败可按同一标签重跑，不能重打标签掩盖问题。受环境限制没有完成的检查与真实 DSH 未覆盖项如实写入审计。
 
 清理本任务临时打包/下载/宿主提取目录和本机模拟服务，确认无残留执行会话；不停止原有用户进程、不改已安装插件。发布结果的后续状态以 Git/GitHub 查询为准；审计保存当次证据，不能当作永远不变的状态。
 

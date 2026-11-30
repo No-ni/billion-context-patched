@@ -1344,6 +1344,108 @@ if (!text.includes("function __biliCheckRefBodies(")) {
     throw new Error("ref body integrity: partial patch");
   }
 }
+// B30: correlate fold coverage and the final logical body at the transport.
+const traceBlock = readFileSync(join(here, "patches", "fold-trace.block.js"), "latin1").trimEnd();
+const traceStart = "// <bili-fold-trace>";
+const traceEnd = "// </bili-fold-trace>";
+const existingTrace = text.indexOf(traceStart);
+if (existingTrace < 0) {
+  replaceOnce("fold trace helpers", FETCH_ANCHOR, traceBlock + "\n" + FETCH_ANCHOR);
+} else {
+  const end = text.indexOf(traceEnd);
+  if (end <= existingTrace || text.split(traceStart).length !== 2 || text.split(traceEnd).length !== 2) {
+    throw new Error("fold trace helpers: invalid markers");
+  }
+  const old = text.slice(existingTrace, end + traceEnd.length);
+  if (old !== traceBlock) replaceOnce("fold trace helpers update", old, traceBlock);
+}
+
+const traceAfter = (label, anchor, addition) => {
+  const patched = anchor + addition;
+  if (text.split(patched).length === 2) return;
+  replaceOnce("fold trace " + label, anchor, patched);
+};
+const archiveBlock = readFileSync(join(here, "patches", "fold-archive.block.js"), "latin1").trimEnd();
+const archiveStart = "// <bili-fold-archive>";
+const archiveEnd = "// </bili-fold-archive>";
+const existingArchive = text.indexOf(archiveStart);
+if (existingArchive < 0) {
+  replaceOnce("fold archive helpers", traceStart, archiveBlock + "\n" + traceStart);
+} else {
+  const end = text.indexOf(archiveEnd);
+  if (end <= existingArchive || text.split(archiveStart).length !== 2 || text.split(archiveEnd).length !== 2) {
+    throw new Error("fold archive helpers: invalid markers");
+  }
+  const old = text.slice(existingArchive, end + archiveEnd.length);
+  if (old !== archiveBlock) replaceOnce("fold archive helpers update", old, archiveBlock);
+}
+traceAfter("request",
+  "async function handleRequest(req,res,opts,core,config,log2,instanceId,instanceStartedAt,proxyWatchers,initialWatcherPid,adminCtx,admission,decodingSignal){",
+  'if(opts.debug&&!__biliFoldTraceContext.getStore())return __biliTraceScope(log2,"http",()=>handleRequest(...arguments));');
+traceAfter("archive cleanup", 'server.on("close",removeProcessHandlers);',
+  '__biliStartArchiveCleanup(server,log2);');
+traceAfter("archive tool", 'if(req.method==="POST"&&req.url==="/__bili/plugin/tool"){try{const body=await readBody(req);',
+  'const __biliTrace=__biliFoldTraceContext.getStore();if(__biliTrace&&opts.debug)__biliArchiveCapture(__biliTrace,"tool",0,body,req.headers,__biliArchiveEncoding(req.headers));');
+traceAfter("archive inbound header", 'bodyBuffer=await readBody(req);inboundBytes=bodyBuffer.length;',
+  '__biliOriginalEncoding=opts.debug?__biliArchiveEncoding(req.headers):"";');
+traceAfter("archive inbound scope", 'let inboundBytes=0;', 'let __biliOriginalEncoding="";');
+const archiveInboundAnchor = 'res.end(JSON.stringify({error:{type:"invalid_request",message:String(err2)}}));return}const compatDropPaths=resolveCompatDropFields(opts.routes,forwardUpstreamUrl(req,opts,route),opts.compat?.dropFields);';
+traceAfter("archive inbound", archiveInboundAnchor,
+  'const __biliInboundTrace=opts.debug?__biliFoldTraceContext.getStore():void 0;if(__biliInboundTrace)__biliArchiveCapture(__biliInboundTrace,"inbound",0,bodyBuffer,req.headers,__biliArchiveEncoding(req.headers),__biliOriginalEncoding);');
+traceAfter("coverage", "if(wanted.has(rows[i].msgId)||__wantedBase.has(__biliBaseOfId(rows[i].msgId)))blockSeqs.add(rows[i].seq)}",
+  'if(typeof __biliFoldTraceContext!=="undefined"){const trace=__biliFoldTraceContext.getStore();if(trace)__biliTraceCoverage(trace,session,block,rows,blockSeqs)}');
+const traceViewAnchor = "const foldCoveredBefore=session.stats.pendingFoldUsage===true?coveredRealHistoryIds(session.state.blocks):null;";
+const traceViewPatch = 'if(opts.debug){const trace=__biliFoldTraceContext.getStore();if(trace)__biliTraceView(trace,session,msgs,renderMsgs,reconcileOutcome,tokenCount,tokenCountSource)}';
+if (text.split(traceViewAnchor + traceViewPatch).length !== 5) {
+  if (text.includes(traceViewPatch) || text.split(traceViewAnchor).length !== 5) throw new Error("fold trace view: expected four HTTP entry points");
+  text = text.replaceAll(traceViewAnchor, traceViewAnchor + traceViewPatch);
+  changed = true;
+}
+traceAfter("compress targets",
+  'ctx.log(`[acp-proxy: compress requested ${ranges.length} range(s): ${ranges.map(r=>`${r.startRef}\\u2013${r.endRef}`).join(", ")}]`);',
+  'if(typeof __biliFoldTraceContext!=="undefined"){const trace=__biliFoldTraceContext.getStore();if(trace)__biliTraceCompress(trace,ctx,ranges)}');
+traceAfter("compress result", "function compressResult(text2,outcome,blocksCreated,reason){",
+  'if(typeof __biliFoldTraceContext!=="undefined")__biliFoldTraceContext.getStore()?.emit("compress-result",{outcome,blocksCreated,reason:__biliTraceToken(reason)});');
+traceAfter("forward scope", "function forward(...args){",
+  'if(args[2].debug&&!__biliFoldTraceContext.getStore())return __biliTraceScope(args[7],"forward",()=>forward(...args));');
+traceAfter("forward decision", "const forwardStartedAt=Date.now();",
+  'const __biliTrace=opts.debug?__biliFoldTraceContext.getStore():void 0;if(__biliTrace){__biliTrace.session=sanitizeSessionTag(prepared?.session?.id??"passthrough");__biliTrace.forward=true;__biliTrace.emit("forward",{protocol:prepared?.protocol,lane:prepared?.sidePassthrough?"side":prepared?"main":"passthrough"});res.once("close",()=>__biliTrace.emit("downstream",{status:res.headersSent?res.statusCode:null,finished:res.writableFinished,attempts:__biliTrace.send}));}');
+traceAfter("nudge",
+  'const offTag=surfaceOff?`, ${surfaceOff}`:"";',
+  'if(typeof __biliFoldTraceContext!=="undefined")__biliFoldTraceContext.getStore()?.emit("nudge",{decision:inject,tokenCount,limit,growth,floor,interval,pendingT1,reference:ref});');
+traceAfter("outbound estimate", "const scaledText=applyEstimateCalibration(est.textOverhead,kFactor,prepared.session.stats.calibratedEstimateOrigin,normalizeUpstreamOrigin(upstreamUrl));",
+  '__biliTrace?.emit("estimate",{upper:est.upperBound,scaledText,images:est.imageTokens,lastInput:prepared.session.stats.lastInputTokens});');
+const oldTraceSend = 'const __biliTrace=__biliFoldTraceContext.getStore();const __biliAttempt=__biliTrace?.forward&&!externalSignal?.aborted?__biliTraceWire(__biliTrace,opts.body,!forceDirect&&currentFetchTransport()):void 0;';
+if (text.includes(oldTraceSend)) replaceOnce("fold archive migrate send", oldTraceSend, "");
+traceAfter("send", "async function fetchWithTimeout(url,opts,timeoutMs,externalSignal,forceDirect){checkOutboundBody(opts.body);",
+  'const __biliTrace=__biliFoldTraceContext.getStore();const __biliLogicalBody=__biliTrace?.forward?opts.body:void 0;const __biliLogicalEncoding=__biliLogicalBody?__biliArchiveEncoding(opts.headers):"";let __biliAttempt;');
+traceAfter("archive send", "const transport=forceDirect?void 0:currentFetchTransport();",
+  'if(__biliTrace?.forward&&!controller.signal.aborted){__biliAttempt=__biliTraceWire(__biliTrace,__biliLogicalBody,transport);if(__biliAttempt!==void 0)__biliArchiveCapture(__biliTrace,"outbound",__biliAttempt,__biliLogicalBody,finalOpts.headers,__biliLogicalEncoding,__biliArchiveEncoding(finalOpts.headers));}');
+traceAfter("upstream status", "const raw=transport?await transport(url,finalOpts):await fetch(url,finalOpts);",
+  'if(__biliAttempt!==void 0){if(raw.ok)__biliTrace.successAttempt=__biliAttempt;__biliTrace.emit("upstream",{attempt:__biliAttempt,status:raw.status});}');
+traceAfter("upstream failure", "stopIdleTimer}}catch(e){cleanup();",
+  'if(__biliAttempt!==void 0)__biliTrace.emit("upstream",{attempt:__biliAttempt,error:firstByteTripped?"first-byte-timeout":controller.signal.aborted?"aborted":"transport-error"});');
+const oldTraceUsage = '__biliTrace?.emit("usage",{attempt:__biliTrace.successAttempt,input:total,cached,creation,context,output:out});';
+if (text.includes(oldTraceUsage)) replaceOnce("move fold trace usage", oldTraceUsage, "");
+traceAfter("usage", "function settleUsageReport(session,s3,localTextEstimate){",
+  'if(typeof __biliFoldTraceContext!=="undefined"){const trace=__biliFoldTraceContext.getStore();if(trace?.forward){trace.usageReports=(trace.usageReports??0)+1;trace.emit("usage",{attempt:trace.successAttempt,input:s3.total,cached:s3.reportedCached,creation:s3.creation,context:s3.context,output:s3.output});}}');
+const traceStreamOld = 'const __biliStreamId=(prepared?.session?.id??"passthrough")+"#"+String(Date.now()).slice(-6);';
+const traceStreamNew = 'const __biliStreamId=__biliTrace?.id??((prepared?.session?.id??"passthrough")+"#"+String(Date.now()).slice(-6));';
+if (!text.includes(traceStreamNew)) replaceOnce("fold trace stream correlation", traceStreamOld, traceStreamNew);
+
+// B31. Stage 0 returns a pinned copy of the parsed core list or null. The new
+// cores are its suffix even when a wire message expands into multiple cores or
+// the wire count includes the system prompt.
+const watermarkWindowBefore = 'const ledgerWindow=wpHit!==void 0&&s0.pinned!==null&&s0.pinned.length===wpHit.totalT?s0.pinned.slice(s0.pinned.length-wpHit.windowCores.length):wpHit?.windowCores;';
+const watermarkWindowAfter = `let ledgerWindow = wpHit?.windowCores;
+if (ledgerWindow && s0.pinned !== null) {
+  ledgerWindow = s0.pinned.slice(s0.pinned.length - ledgerWindow.length);
+}
+`;
+if (!text.includes(watermarkWindowAfter)) {
+  replaceOnce("B31 watermark storage keeps pinned message IDs", watermarkWindowBefore, watermarkWindowAfter);
+}
+
 if (changed) {
   // The harness loads this build as a module, and a script-mode check is not the
   // same grammar: an anchor that leaves an extra brace can pass one and fail the

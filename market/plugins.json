@@ -1,0 +1,15 @@
+{
+  "plugins": [
+    {
+      "name": "bili-context-patch",
+      "owner": "No-ni",
+      "url": "https://github.com/No-ni/billion-context-patched",
+      "category": "session",
+      "description": {
+        "zh": "DSH 的上下文压缩、快照复用和模型请求加速插件。",
+        "en": "Context compaction, snapshot reuse, and model request acceleration for DSH."
+      },
+      "tarball": "https://github.com/No-ni/billion-context-patched/releases/latest/download/bili-context-patch.tgz"
+    }
+  ]
+}

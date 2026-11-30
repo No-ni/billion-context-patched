@@ -14,6 +14,7 @@
 | SF-03 | B26 附属 | 自修复的测试替身（mock 网关的 `hold` 计划）只用于本地 e2e，不改变产品行为 | — | `scripts/fixtures/e2e-mock/gateway.mjs` 的 `hold` 步骤 + `scripts/check-e2e-mock.mjs` 的 `clientCloseChecks()` 三个用例 | 不适用 | 上游 e2e 若覆盖同类场景，优先复用上游用例并删除本地替身 |
 | SF-05 | B29 | 宿主重渲染后，折叠视图与全量原文出站交替出现（本机 136–245 KiB 与 793–870 KiB 交替 8 个周期） | `loadTranscriptBase` 找不到块覆盖 ID 后返回 `block-unanchored`，sticky 也失效时 `legacyFor` 返回客户端原文。该渲染早于折叠对账 | 步骤 9c 在 HTTP 折叠对账后按 `effectiveMessageIds` 从客户端重建，证据不足时继续原降级 | 固定上游 `191af192` 无此兜底 | 复跑 `check-client-fold.mjs` 和 `check-fold-seam.mjs`。上游若提供等价重建，移除步骤 9c 并登记等价来源 |
 | SF-04 | B28 | 引用有编号，但 SQLite 无正文、无摘要覆盖也无明确历史移除状态 | 增量保存可跳过通过首尾检测的整个历史段，引用按完整账本独立写入。上游正文检查为正文到引用的单向检查 | 校验跳过位置、改走完整保存，并检查每条引用的正文状态 | 固定上游 `191af192` 无等价保护 | 复跑 `check-storage.mjs`，确认历史段中间变化、完整重存和缺口告警 |
+| SF-06 | B31 | 压缩引用已有稳定 ID，但出站仍携带大量已覆盖历史 | 固定上游 `191af192` 中，OpenAI watermark 的 SQLite 窗口以协议消息计数判断核心消息 ID 能否沿用。助手拆为推理与工具调用后两种计数不同 | 按原解析窗口的核心消息数量，从 Stage 0 已绑定的列表取尾段落库 | 固定上游 `191af192` 无等价实现 | 用 `check-e2e-mock.mjs` 校验拆分消息在压缩前即可按引用找回，及两次压缩后实际出站。上游提供等价实现时保留回归并登记来源 |
 
 ## 复核命令
 

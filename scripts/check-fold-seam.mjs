@@ -18,11 +18,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, request } from "node:http";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, renameSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
+import { gzipSync } from "node:zlib";
 import { startGateway } from "./fixtures/e2e-mock/gateway.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
@@ -45,6 +47,7 @@ const home = join(root, "home"), state = join(root, "state"), cache = join(root,
 for (const dir of [home, state, cache, configHome, data, temporary, sessions, join(cache, "billion-context"), join(state, "billion-context")]) mkdirSync(dir, { recursive: true });
 const configFile = join(configHome, "billion-context.json"), egressLog = join(root, "blocked-egress.log");
 const proxyLogPath = join(state, "billion-context/bili.log");
+const archivePath = join(state, "billion-context/fold-archive/requests.sqlite");
 const proxyLog = () => existsSync(proxyLogPath) ? readFileSync(proxyLogPath, "utf8") : "";
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:BILI_|BILLION_CONTEXT_|ACP_|DSH_|CODEX_|OPENAI_|ANTHROPIC_|NODE_OPTIONS$|NODE_TEST_CONTEXT$|PORT$|HOME$|USERPROFILE$|XDG_|HTTP_PROXY$|HTTPS_PROXY$|ALL_PROXY$|NO_PROXY$)/i.test(key)));
 Object.assign(env, { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: state, XDG_CACHE_HOME: cache, XDG_DATA_HOME: data, TEMP: temporary, TMP: temporary, TMPDIR: temporary,
@@ -76,11 +79,11 @@ const configuration = { upstream: gateway.origin, upstreamProxyMode: "direct", a
   rollout: { installId: "fold-seam-install", features: { snapshotRender: true, snapshotRenderShadow: false, pluginLaneServerHistory: true } },
   compress: { preserveRecentMessages: 2, preserveRecentTokens: 0, minCompressRangeChars: 1, minSummaryLength: 1, maxSummaryLength: 2000, requireNudge: false, requireRecommendation: false },
   providers: { [gateway.origin]: { models: { "mock-model": { context: 4000, output: 512 } }, calibration: { disabled: true } } } };
-writeFileSync(configFile, JSON.stringify(configuration, null, 2));
 
 const guard = pathToFileURL(join(repo, "scripts/fixtures/e2e-mock/loopback-guard.mjs")).href;
 let proxy;
-async function startProxy() {
+async function startProxy(debug = false) {
+  writeFileSync(configFile, JSON.stringify({ ...configuration, debug }, null, 2));
   const port = await reservePort();
   const child = spawn(process.execPath, ["--import", guard, entry, "start", "--host", "127.0.0.1", "--port", String(port), "--config", configFile, "--no-auto-update"], { cwd: root, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   const run = { child, port, stdout: "", stderr: "", exit: null };
@@ -135,7 +138,7 @@ const injectTrimmedTail = id => {
     database.prepare("update sessions set tail_json = ? where session_id = ?").run(JSON.stringify({ tailSeqs: seqs, tailFolded: true, pluginSnapshotSeqs: [] }), id);
   } finally { database.close(); }
 };
-function injectStoredSummary(sessionId, summary, reply, blockWithoutAnchor) {
+function injectStoredSummary(sessionId, summary, reply, blockWithoutAnchor, keepOne = false) {
   const database = new DatabaseSync(join(sessions, "index.db"));
   try {
     database.exec("BEGIN IMMEDIATE");
@@ -167,11 +170,17 @@ function injectStoredSummary(sessionId, summary, reply, blockWithoutAnchor) {
     if (blockWithoutAnchor) {
       const changed = database.prepare(`
         UPDATE messages SET msg_id = 'old-render-id-' || seq
+        WHERE session_id = ? AND seq <> coalesce(?, -1) AND msg_id IN (
+          SELECT value FROM blocks, json_each(blocks.payload_json, '$.effectiveMessageIds')
+          WHERE blocks.session_id = ? AND blocks.block_id = ?
+        )
+      `).run(sessionId, keepOne ? database.prepare(`
+        SELECT min(seq) AS seq FROM messages
         WHERE session_id = ? AND msg_id IN (
           SELECT value FROM blocks, json_each(blocks.payload_json, '$.effectiveMessageIds')
           WHERE blocks.session_id = ? AND blocks.block_id = ?
         )
-      `).run(sessionId, sessionId, blockWithoutAnchor);
+      `).get(sessionId, sessionId, blockWithoutAnchor).seq : null, sessionId, blockWithoutAnchor);
       assert(changed.changes > 0, "the fixture must replace persisted IDs of covered messages");
     }
     database.exec("COMMIT");
@@ -202,8 +211,164 @@ function capturedMessages() {
   return messages;
 }
 
-async function checkStoredSummaryPrefix(anchorMiss = false) {
-  const cid = anchorMiss ? "fold-client-fallback" : "fold-stored-summary";
+const sha256 = value => createHash("sha256").update(value).digest("hex");
+const traceEvents = log => log.split(/\r?\n/).flatMap(line => {
+  const marker = "[fold-trace] ";
+  const at = line.indexOf(marker);
+  return at === -1 ? [] : [JSON.parse(line.slice(at + marker.length))];
+});
+function withArchive(run) {
+  const db = new DatabaseSync(archivePath, { timeout: 2000 });
+  try { return run(db); } finally { db.close(); }
+}
+const archived = (rid, stage, attempt = 0) => {
+  const row = withArchive(db => db.prepare("SELECT * FROM capture WHERE rid = ? AND stage = ? AND attempt = ?").get(rid, stage, attempt));
+  assert(row, "missing archived " + stage + " for " + rid + "/" + attempt);
+  return { ...row, body: Buffer.from(row.body), headers: JSON.parse(row.headers) };
+};
+
+async function checkArchive() {
+  const build = readFileSync(entry, "latin1");
+  const archiveBlock = build.match(/\/\/ <bili-fold-archive>[\s\S]*?\/\/ <\/bili-fold-archive>/)?.[0];
+  assert(archiveBlock, "candidate must include the archive helper");
+  const capture = runInNewContext(archiveBlock + "\n__biliArchiveCapture", { Buffer, Headers });
+  const oversized = Buffer.alloc(16 * 1024 * 1024 + 1);
+  const skipped = [];
+  capture({ emit: (...args) => skipped.push(args) }, "inbound", 0, oversized, {}, "");
+  assert.deepEqual(skipped.map(([event, data]) => [event, data.status, data.reason]), [
+    ["archive", "skipped", "record-too-large"],
+  ]);
+
+  const cid = "fold-archive-content";
+  const path = "/v1/chat/completions";
+  const attachment = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XlQAAAABJRU5ErkJggg==";
+  const argumentsJson = JSON.stringify({ query: "ARCHIVE_工具参数" });
+  const body = Buffer.from(JSON.stringify({ model: "mock-model", max_tokens: 256, stream: true, messages: [
+    { role: "user", content: "ARCHIVE_正文 " + BODY.repeat(60) },
+    { role: "assistant", tool_calls: [{ id: keptToolId, type: "function", function: { name: "lookup", arguments: argumentsJson } }] },
+    { role: "tool", tool_call_id: keptToolId, content: keptToolResult },
+    { role: "user", content: [{ type: "text", text: "Inspect this image." }, { type: "image_url", image_url: { url: attachment } }] },
+  ] }, null, 2));
+  const plan = gateway.planPath(path, [{ kind: "empty" }]);
+  const start = proxyLog().length, observedStart = forwarded().length;
+  try {
+    const reply = await json(proxy.port, "/bili/" + gateway.origin + path, gzipSync(body), {
+      ...headers(cid), "content-encoding": "gzip", "x-accel-compress": "gzip",
+      "x-request-id": "archive-headers", authorization: "Bearer ARCHIVE_CREDENTIAL", cookie: "secret=ARCHIVE_COOKIE",
+      "x-api-key": "ARCHIVE_API_KEY",
+    });
+    assert.equal(reply.status, 200, reply.text);
+    assert.match(reply.text, /MOCK_REPLY_/);
+    assert.equal(plan.remaining(), 0);
+  } finally { plan.cancel(); }
+  const events = traceEvents(proxyLog().slice(start));
+  const sends = events.filter(event => event.event === "send");
+  assert.deepEqual(sends.map(send => send.attempt), [1, 2]);
+  assert.equal(new Set(sends.map(send => send.rid)).size, 1);
+  const rid = sends[0].rid;
+  const incoming = archived(rid, "inbound");
+  assert.deepEqual(incoming.body, body);
+  const parsed = JSON.parse(incoming.body);
+  assert.equal(parsed.messages[1].tool_calls[0].function.arguments, argumentsJson);
+  assert.equal(parsed.messages[3].content[1].image_url.url, attachment);
+  assert.equal(incoming.body_encoding, "");
+  assert.equal(incoming.headers["content-encoding"], "gzip");
+  assert.equal(incoming.headers["x-request-id"], "archive-headers");
+  assert.equal(incoming.headers.authorization, null);
+  assert.equal(incoming.headers.cookie, null);
+  assert.equal(incoming.headers["x-api-key"], null);
+  const observed = forwarded().slice(observedStart);
+  assert.equal(observed.length, 2);
+  for (const [index, send] of sends.entries()) {
+    const outgoing = archived(rid, "outbound", send.attempt);
+    assert.deepEqual(outgoing.body, observed[index].decoded);
+    assert.equal(send.sha256, sha256(outgoing.body));
+    assert.equal(outgoing.body_encoding, "");
+    assert.equal(outgoing.headers["content-encoding"], "gzip");
+    assert.equal(outgoing.headers["content-encoding"], observed[index].headers["content-encoding"]);
+    assert(events.some(event => event.event === "archive" && event.rid === rid && event.stage === "outbound" &&
+      event.attempt === send.attempt && event.status === "saved"));
+  }
+  assert.doesNotMatch(JSON.stringify(events), /ARCHIVE_|iVBORw0KGgo/);
+
+  // Seed the byte accounting at capacity without allocating hundreds of MiB in every CI run.
+  const maxPayload = 240 * 1024 * 1024;
+  withArchive(db => {
+    const insert = db.prepare("INSERT INTO capture(created_at,rid,stage,attempt,headers,body_encoding,body,bytes) VALUES(?,?,'inbound',0,'{}','',x'78',?)");
+    insert.run(Date.now(), "capacity-oldest", maxPayload - 1024 * 1024);
+    insert.run(Date.now(), "capacity-newer", 1024 * 1024);
+  });
+  assert.equal((await chat("archive-capacity", [{ role: "user", content: "capacity" }])).status, 200);
+  withArchive(db => {
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM capture WHERE rid='capacity-oldest'").get().count, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM capture WHERE rid='capacity-newer'").get().count, 1);
+    assert(db.prepare("SELECT SUM(bytes) AS bytes FROM capture").get().bytes <= maxPayload);
+    db.prepare("UPDATE capture SET created_at = ? WHERE rid = 'capacity-newer'").run(Date.now() - 73 * 60 * 60 * 1000);
+  });
+
+  renameSync(archivePath, archivePath + ".test-backup");
+  try {
+    mkdirSync(archivePath);
+    const logStart = proxyLog().length;
+    assert.equal((await chat("archive-storage-failure", [{ role: "user", content: "still forwarded" }])).status, 200);
+    const skipped = traceEvents(proxyLog().slice(logStart)).filter(event => event.event === "archive" && event.reason === "storage-unavailable");
+    assert.deepEqual(skipped.map(event => event.stage), ["inbound", "outbound"]);
+    assert(skipped.every(event => event.status === "skipped"));
+  } finally {
+    rmSync(archivePath, { recursive: true, force: true });
+    renameSync(archivePath + ".test-backup", archivePath);
+  }
+
+  await stopProxy(proxy);
+  proxy = await startProxy();
+  const remaining = withArchive(db => {
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM capture WHERE rid='capacity-newer'").get().count, 0);
+    return db.prepare("SELECT COUNT(*) AS count FROM capture").get().count;
+  });
+  assert(remaining > 0);
+  assert.equal((await chat("archive-disabled", [{ role: "user", content: "no new capture" }])).status, 200);
+  assert.equal(withArchive(db => db.prepare("SELECT COUNT(*) AS count FROM capture").get().count), remaining);
+  console.log("OK fold archive: decoded input, redacted headers, inline attachment, two byte-exact sends, eviction, expiry, oversize and failure isolation");
+}
+
+function checkFoldTrace(events, sessionId, blockId, coveredCount) {
+  events = events.filter(event => event.session === sessionId);
+  const compress = events.find(event => event.event === "compress");
+  assert(compress?.ranges[0].every(endpoint => endpoint.visible && endpoint.ref && endpoint.id));
+  assert(events.some(event => event.rid === compress.rid && event.event === "compress-result" && event.blocksCreated === 1));
+  const tool = archived(compress.rid, "tool");
+  assert.equal(JSON.parse(tool.body).tool, "compress");
+  assert.equal(JSON.parse(JSON.parse(tool.body).args.content)[0].summary, summaryMarker);
+  const send = events.findLast(event => event.event === "send");
+  assert(send && send.rid !== compress.rid);
+  const request = events.filter(event => event.rid === send.rid);
+  const observed = forwarded().at(-1);
+  assert.equal(send.sha256, sha256(observed.decoded));
+  assert.equal(send.bytes, observed.decoded.length);
+  const items = request.filter(event => event.event === "wire-message" && event.group === "messages" && event.attempt === send.attempt);
+  assert.deepEqual(items.map(item => [item.index, item.sha256]), observed.body.messages.map((item, index) => [index, sha256(JSON.stringify(item))]));
+  const coverage = request.find(event => event.event === "coverage" && event.block === blockId);
+  assert.equal(coverage?.expected, coveredCount);
+  assert.equal(coverage.matchedRows, 0);
+  const missing = request.filter(event => event.event === "coverage-message" && event.block === blockId);
+  assert.equal(missing.filter(event => event.match === "missing").length, coveredCount);
+  const inbound = request.filter(event => event.stage === "inbound" && event.event === "message");
+  const rendered = request.filter(event => event.stage === "render" && event.event === "message");
+  for (const entry of missing) {
+    assert(inbound.some(message => message.id === entry.id));
+    assert(!rendered.some(message => message.id === entry.id));
+  }
+  assert(rendered.some(message => message.block === blockId));
+  assert.equal(items.filter(item => item.calls.includes(sha256(keptToolId))).length, 2);
+  assert(request.some(event => event.event === "upstream" && event.attempt === send.attempt && event.status === 200));
+  assert(request.some(event => event.event === "usage" && event.attempt === send.attempt && event.input === 256));
+  assert.doesNotMatch(JSON.stringify(events), /SUMMARY_FIXTURE_|FOLD_SEAM_KEEP_RESULT|call_fold_seam_keep/);
+}
+
+async function checkStoredSummaryPrefix(mode = "anchored") {
+  const anchorMiss = mode === "missing";
+  const partial = mode === "partial";
+  const cid = "fold-stored-summary-" + mode;
   const logStart = proxyLog().length;
   const foldable = Array.from({ length: 6 }, (_, index) => ({
     role: index % 2 === 0 ? "user" : "assistant",
@@ -248,22 +413,44 @@ async function checkStoredSummaryPrefix(anchorMiss = false) {
     role: "system",
     contentType: "text",
     text: firstMessages[firstPlacement.summaryIndex].content,
-  }, reply, anchorMiss ? blockId : undefined);
-  proxy = await startProxy();
+  }, reply, anchorMiss || partial ? blockId : undefined, partial);
+  proxy = await startProxy(anchorMiss || partial);
 
   const followUp = { role: "user", content: "SUMMARY_FIXTURE_SECOND: continue after the restart." };
   const secondInput = [...firstInput, reply, followUp];
   const second = await chat(cid, secondInput);
   assert.equal(second.status, 200, second.text);
   const secondMessages = capturedMessages();
-  const secondPlacement = outboundPlacement(secondMessages);
   const log = proxyLog().slice(logStart);
+  if (partial) {
+    const events = traceEvents(log).filter(event => event.session === sessionId);
+    const send = events.findLast(event => event.event === "send");
+    assert(send, "the partial coverage request must be traced");
+    const request = events.filter(event => event.rid === send.rid);
+    const coverage = request.find(event => event.event === "coverage" && event.block === blockId);
+    assert.equal(coverage?.expected, foldable.length);
+    assert.equal(coverage.matchedRows, 1);
+    assert.equal(request.filter(event => event.event === "coverage-message" && event.match === "missing").length, foldable.length - 1);
+    assert(request.some(event => event.event === "nudge" && Number.isFinite(event.pendingT1)));
+    assert.equal(send.sha256, sha256(forwarded().at(-1).decoded));
+    return;
+  }
+  const secondPlacement = outboundPlacement(secondMessages);
   assert.match(log, /\[snapshot-render\] active: outbound prefix/);
   assert.doesNotMatch(log, /\[snapshot-render\] legacy fallback/);
   if (anchorMiss) {
     assert.match(log, /\[snapshot-render\] client-fold fallback: carried=1 dropped=6/);
     assert.doesNotMatch(log, /re-prepared once after block-unanchored/);
     assert.doesNotMatch(JSON.stringify(secondMessages), /SUMMARY_FIXTURE_OLD_/);
+    const send = traceEvents(log).findLast(event => event.event === "send");
+    assert(send, "debug logging must record the outbound attempt");
+    const events = await eventually(() => {
+      const current = traceEvents(proxyLog().slice(logStart));
+      return current.some(event => event.rid === send.rid && event.event === "usage") && current;
+    }, "gateway usage recorded for the follow-up", 3000);
+    checkFoldTrace(events, sessionId, blockId, foldable.length);
+  } else {
+    assert.doesNotMatch(log, /\[fold-trace\]/, "debug disabled must produce no fold trace");
   }
   assert.equal(secondMessages.length, firstMessages.length + 2, "the second request must append exactly two messages");
   const [assistant, user] = secondMessages.slice(-2);
@@ -338,7 +525,12 @@ try {
     assert(clean, "no block-unanchored/legacy fallback may appear: " + JSON.stringify(evidence));
     console.log("\nOK fold seam held: turn two " + evidence.turn2ForwardedBytes + " B of " + evidence.turn2IncomingBytes + " B (" + evidence.turn2HistoryRepeats + " raw history repeats), after restart " + evidence.turn3ForwardedBytes + " B; 0 fallbacks");
     await checkStoredSummaryPrefix();
-    await checkStoredSummaryPrefix(true);
+    assert(!existsSync(archivePath), "debug disabled must not create a request archive");
+    await stopProxy(proxy);
+    proxy = await startProxy(true);
+    await checkStoredSummaryPrefix("missing");
+    await checkStoredSummaryPrefix("partial");
+    await checkArchive();
   } else {
     assert(!held || !clean, "the older build must reproduce the seam: " + JSON.stringify(evidence));
     console.log("\nREGRESSION reproduced: turn two forwarded " + evidence.turn2ForwardedBytes + " B with " + evidence.turn2HistoryRepeats + " raw repeats; block-unanchored=" + evidence.blockUnanchored + ", legacy fallback=" + evidence.legacyFallback);

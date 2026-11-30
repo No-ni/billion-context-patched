@@ -4,10 +4,10 @@
 
 ## 插件商店安装
 
-在 DSH 插件商店安装 **bili-context-patch**，随后启用。也可在「设置 → 插件」使用以下安装源：
+在 DSH Market 的目录管理中添加[发行目录](https://raw.githubusercontent.com/No-ni/billion-context-patched/main/market/plugins.json)，从该目录安装 **bili-context-patch**，随后启用。也可在「设置 → 插件」使用发行包地址：
 
 ```text
-github:No-ni/billion-context-patched
+https://github.com/No-ni/billion-context-patched/releases/latest/download/bili-context-patch.tgz
 ```
 
 包内自带所需运行文件，无需先安装 billion-context 或模型请求加速器。
@@ -17,6 +17,8 @@ github:No-ni/billion-context-patched
 ## 更新与重载
 
 在插件管理器中更新 bili-context-patch。插件页安装的副本通过插件管理器更新；从本地仓库安装的副本也可使用「模型请求加速」页面底部的更新入口。
+
+DSH Market 按安装来源查找更新。通过发行目录登记的 GitHub Release 安装，按钮会显示 `vX.Y.Z`。以前用 `github:No-ni/billion-context-patched` 安装的副本沿用 Git 提交更新，需要从发行目录重新安装一次，才能改用版本更新。
 
 更新宿主代码后需要重载插件或重启 DSH，更新代理代码后需要重新启动 bili 代理。DSH 提示需要重启时按提示操作。仅重启代理不会重载包装包的宿主代码。
 
@@ -76,6 +78,25 @@ bili 面板的「配置」页管理上下文压缩、缓存钥匙和图像设置
 ### 指定渠道没有变成开启
 
 确认主机名精确匹配上述两个地址。如果已有手动关闭或其他显式设置，本包会保留它们。算法中的「自动」就是优先 br；实际传输可查看加速器的请求信息。
+
+### 用调试日志排查压缩
+
+在 bili 设置打开「调试日志」，复现后在本机 `bili.log` 中搜索 `[fold-trace]`。先按会话 ID 找到相关记录，再按 JSON 的 `rid` 查看同次请求。一次请求可能多次出站，用 `attempt` 区分。事件字段和读法见[逐条折叠诊断](audits/2026-11-30-fold-trace.md)。
+
+当 `archive` 事件显示 `saved` 时，可在 bili 状态目录下的 `fold-archive/requests.sqlite` 查看正文。归档路径取 `XDG_STATE_HOME`，默认与 `bili.log` 位于同一状态目录。把查询中的 `替换为实际 RID` 换成日志中的值。
+
+```sh
+archive="${XDG_STATE_HOME:-$HOME/.local/state}/billion-context/fold-archive/requests.sqlite"
+sqlite3 -readonly "$archive" "
+  SELECT stage, attempt, headers, body_encoding,
+         CASE WHEN body_encoding = '' THEN CAST(body AS TEXT) END AS body_json
+  FROM capture WHERE rid = '替换为实际 RID' ORDER BY id;
+"
+```
+
+`inbound` 是代理处理后的入站正文，`tool` 是插件工具调用正文，`outbound` 是对应出站尝试的逻辑正文。空的 `body_encoding` 表示正文没有传输编码。正文仍有编码时，可按 `body_encoding` 读取并解码 `body` BLOB。正文中的原始工具参数和内嵌附件随正文保存。选定的协议与诊断请求头保留值，包括调用者提供的请求编号。其余请求头保留名称，值显示为 `null`。
+
+记录在 72 小时后到期，由代理每五分钟或下次写入时清理。归档达到 240 MiB 有效载荷或 4096 条时优先淘汰最旧的记录，SQLite 主文件最大 256 MiB。单条超出 16 MiB 时会显示 `record-too-large`，仍可查看普通诊断日志。关闭调试后新请求停止采集，已有内容继续清理。代理停机期间到期的记录在下次启动时清理。
 
 ### 日志出现条目未找到
 
