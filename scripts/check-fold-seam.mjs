@@ -29,13 +29,15 @@ import { startGateway } from "./fixtures/e2e-mock/gateway.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const argv = process.argv.slice(2);
-let bili = join(repo, "vendor/billion-context"), expect = "folded", tailTokens = "200", keep = false;
+let bili = join(repo, "vendor/billion-context"), expect = "folded", tailTokens = "200", keep = false, replay = false, incidentArchive;
 for (let i = 0; i < argv.length; i++) {
   if (argv[i] === "--bili" && argv[i + 1]) bili = resolve(argv[++i]);
   else if (argv[i] === "--expect" && argv[i + 1]) expect = argv[++i];
   else if (argv[i] === "--tail-tokens" && argv[i + 1]) tailTokens = argv[++i];
   else if (argv[i] === "--keep") keep = true;
-  else if (argv[i] === "--help") { console.log("usage: node scripts/check-fold-seam.mjs [--bili <package|dist/index.js>] [--expect folded|regressed] [--tail-tokens <n>] [--keep]"); process.exit(0); }
+  else if (argv[i] === "--reasoning-replay") replay = true;
+  else if (argv[i] === "--incident-archive" && argv[i + 1]) { replay = true; incidentArchive = resolve(argv[++i]); }
+  else if (argv[i] === "--help") { console.log("usage: node scripts/check-fold-seam.mjs [--bili <package|dist/index.js>] [--expect folded|regressed] [--tail-tokens <n>] [--reasoning-replay | --incident-archive <requests.sqlite>] [--keep]"); process.exit(0); }
   else throw new Error("unknown argument: " + argv[i]);
 }
 assert(expect === "folded" || expect === "regressed", "--expect must be folded or regressed");
@@ -465,8 +467,140 @@ async function checkStoredSummaryPrefix(mode = "anchored") {
     JSON.stringify([firstMessages[firstDifference], secondMessages[firstDifference]]).slice(-1100));
 }
 
-const evidence = {};
-try {
+async function checkReasoningReplay() {
+  const cid = "fold-reasoning-replay";
+  const summary = "REASONING_REPLAY_FOLD_SUMMARY";
+  const original = [{ role: "system", content: "Replay test" }, { role: "user", content: "Replay retained start" }];
+  for (let i = 0; i < 32; i++) {
+    const id = "call_replay_" + i;
+    original.push(
+      { role: "assistant", content: null, reasoning_content: "OLD_REPLAY_REASONING_" + i, tool_calls: [
+        { id, type: "function", function: { name: "lookup", arguments: JSON.stringify({ index: i }) } },
+      ] },
+      { role: "tool", tool_call_id: id, content: "Replay tool result " + i },
+    );
+  }
+  original.push({ role: "user", content: "Switch provider after this turn" });
+  const first = original.map(({ reasoning_content, ...message }) => message).concat(
+    { role: "assistant", content: "Reply before provider switch" },
+    { role: "user", content: "First request after the switch" },
+  );
+  const second = first.concat(
+    { role: "assistant", content: "Reply after provider switch", reasoning_content: "NEW_REPLAY_REASONING" },
+    { role: "user", content: "Second request after the switch" },
+  );
+  const turns = incidentArchive ? readReasoningIncident(incidentArchive) : [original, first, second];
+  const model = incidentArchive ? "deepseek-v4.1-flash" : "mock-model";
+  const context = incidentArchive ? 572000 : 16000;
+  configuration.providers[gateway.origin].models[model] = { context, output: 512 };
+  proxy = await startProxy(true);
+  const send = async (messages, extra = {}) => {
+    const response = await json(proxy.port, "/bili/" + gateway.origin + "/v1/chat/completions",
+      { model, max_tokens: 512, stream: false, messages, ...extra },
+      { ...headers(cid), "x-bili-plugin": "dsh", "x-bili-plugin-agent": "dsh",
+        "x-bili-plugin-model": model, "x-bili-plugin-context-window": String(context) });
+    assert.equal(response.status, 200, "replay HTTP status");
+    return capturedMessages();
+  };
+  const hostIds = turns[0].slice(1).map((_, index) => "host-" + index);
+  await send(turns[0], { biliMsgIds: hostIds, reasoning_effort: "high" });
+  const { sessionId, orderedMessages } = await snapshot(cid);
+  const refs = orderedMessages.filter(message => /^m\d+$/.test(message.ref));
+  const start = incidentArchive ? 4 : 1;
+  const end = incidentArchive ? 170 : 48;
+  assert(refs[end], "seed transcript must expose the full fold range");
+  const fold = await compressTool(cid, JSON.stringify([{ startId: refs[start].ref, endId: refs[end].ref, summary }]));
+  assert.equal(fold.body.outcome, "applied", fold.text);
+  const beforeSwitch = await send(turns[0], { biliMsgIds: hostIds, reasoning_effort: "high" });
+
+  const savedState = () => {
+    const db = new DatabaseSync(join(sessions, "index.db"), { readOnly: true });
+    try {
+      const { metadata_json } = db.prepare("SELECT metadata_json FROM sessions WHERE session_id = ?").get(sessionId);
+      return {
+        refs: new Map(db.prepare("SELECT raw_id, ref FROM refs WHERE session_id = ?").all(sessionId).map(row => [row.raw_id, row.ref])),
+        blocks: db.prepare("SELECT block_id, active FROM blocks WHERE session_id = ? ORDER BY ord").all(sessionId),
+        boundary: JSON.parse(metadata_json).compactionBoundary,
+      };
+    } finally { db.close(); }
+  };
+  await eventually(() => savedState().blocks.length === 1, "the active block persisted");
+  const before = savedState();
+  const logStart = proxyLog().length;
+  const one = await send(turns[1], { reasoning_effort: "max" });
+  const two = await send(turns[2], { reasoning_effort: "max" });
+  const after = savedState();
+  const oldReasoning = new Set(turns[0].map(message => message.reasoning_content).filter(Boolean));
+  const newReasoning = turns[2].map(message => message.reasoning_content).filter(Boolean);
+  const replayEvidence = {
+    firstOldReasoning: one.filter(message => oldReasoning.has(message.reasoning_content)).length,
+    secondOldReasoning: two.filter(message => oldReasoning.has(message.reasoning_content)).length,
+    oldRefs: before.refs.size,
+    removedRefs: [...before.refs].filter(([id, ref]) => after.refs.get(id) !== ref).length,
+    nativeBoundary: !!after.boundary,
+  };
+  console.log("reasoning replay evidence: " + JSON.stringify(replayEvidence));
+  if (expect === "regressed") {
+    assert(replayEvidence.firstOldReasoning > 0 && replayEvidence.nativeBoundary && replayEvidence.removedRefs > 0,
+      "old build must resend old reasoning and prune refs at a false boundary");
+    return;
+  }
+  assert.equal(replayEvidence.firstOldReasoning, 0);
+  assert.equal(replayEvidence.secondOldReasoning, 0);
+  assert.equal(replayEvidence.nativeBoundary, false);
+  assert.equal(replayEvidence.removedRefs, 0);
+  assert.deepEqual(after.blocks, before.blocks);
+  assert(newReasoning.length > 0 && newReasoning.every(reasoning => two.some(message => message.reasoning_content === reasoning)));
+  const summaryIndices = [one, two].map(messages => messages.flatMap((message, index) =>
+    typeof message.content === "string" && message.content.includes(summary) ? [index] : []));
+  assert.equal(summaryIndices[0].length, 1);
+  assert.deepEqual(summaryIndices[1], summaryIndices[0]);
+  assert.equal(JSON.stringify(two.slice(0, one.length)), JSON.stringify(one), "the second wire prefix must be byte-identical");
+  const callIds = messages => messages.flatMap(message => (message.tool_calls ?? []).map(call => call.id));
+  const retainedCalls = new Set(callIds(beforeSwitch));
+  assert(retainedCalls.size > 0, "the fixture must retain tools outside the fold");
+  assert.deepEqual(callIds(one).filter(id => retainedCalls.has(id)), [...retainedCalls],
+    "retained tool calls must keep their IDs and order on the first replay");
+  for (const messages of [one, two]) {
+    const seen = new Set();
+    for (const message of messages) {
+      for (const call of message.tool_calls ?? []) seen.add(call.id);
+      if (message.role === "tool") assert(seen.delete(message.tool_call_id), "a tool result needs its preceding call");
+    }
+    assert.equal(seen.size, 0, "each surviving tool call needs a result");
+  }
+  assert.doesNotMatch(proxyLog().slice(logStart), /kernel transform failed|unannounced client history rewrite detected|native compaction boundary|\[acp-proxy: compress requested/);
+
+  const replacement = turns[2].slice(0, 3).concat(Array.from({ length: 60 }, (_, index) => ({
+    role: "user", content: "An independent replacement transcript " + index,
+  })));
+  const replacementStart = proxyLog().length;
+  await send(replacement);
+  assert.match(proxyLog().slice(replacementStart), /unannounced client history rewrite detected/,
+    "replacing real history must still trigger the boundary");
+  assert(savedState().boundary, "the real history rewrite boundary must be persisted");
+}
+
+function readReasoningIncident(path) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const capture = db.prepare("SELECT body, body_encoding FROM capture WHERE stage = 'inbound' AND rid = ?");
+    return [
+      "f763c7ba-93a8-4fb4-908d-2db856df72e0",
+      "2a6a72b0-bb53-4382-8a38-684641d4e5eb",
+      "37b3dd3b-bde8-4669-bea6-3edc3edebf63",
+    ].map((rid, index) => {
+      const row = capture.get(rid);
+      assert(row && !row.body_encoding, "missing or encoded incident capture " + rid);
+      const { messages } = JSON.parse(Buffer.from(row.body).toString("utf8"));
+      assert.equal(messages.length, [231, 234, 237][index]);
+      return messages;
+    });
+  } finally { db.close(); }
+}
+
+async function checkExistingFoldSeam() {
+  const evidence = {};
   proxy = await startProxy();
   const first = await chat("fold-seam", firstTurn);
   assert.equal(first.status, 200, first.text);
@@ -531,10 +665,17 @@ try {
     await checkStoredSummaryPrefix("missing");
     await checkStoredSummaryPrefix("partial");
     await checkArchive();
+    await stopProxy(proxy);
+    await checkReasoningReplay();
   } else {
     assert(!held || !clean, "the older build must reproduce the seam: " + JSON.stringify(evidence));
     console.log("\nREGRESSION reproduced: turn two forwarded " + evidence.turn2ForwardedBytes + " B with " + evidence.turn2HistoryRepeats + " raw repeats; block-unanchored=" + evidence.blockUnanchored + ", legacy fallback=" + evidence.legacyFallback);
   }
+}
+
+try {
+  if (replay) await checkReasoningReplay();
+  else await checkExistingFoldSeam();
 } finally {
   if (proxy) await stopProxy(proxy);
   await gateway.close();

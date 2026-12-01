@@ -8,7 +8,7 @@
 
 | 来源 | 当前版本 / 提交 | 本仓库的关系 |
 | --- | --- | --- |
-| [billion-context](https://github.com/ranxianglei/billion-context) | manifest 0.1.216，固定主线提交 `191af1927399009846e0741730f30ef7659ea901`，kernel 0.0.214 | 从固定源码重建七个产物，代理重打现行 B1–B31 与 WAL 文件头修复。native agent 保留 WS 请求头和图片配置补丁，合并后的客户端移除横幅 |
+| [billion-context](https://github.com/ranxianglei/billion-context) | manifest 0.1.216，固定主线提交 `191af1927399009846e0741730f30ef7659ea901`，kernel 0.0.214 | 从固定源码重建七个产物，代理重打现行 B1–B32 与 WAL 文件头修复。native agent 保留 WS 请求头和图片配置补丁，合并后的客户端移除横幅 |
 | [dsh-plugin-model-request-accelerator](https://github.com/No-ni/dsh-plugin-model-request-accelerator) | 2.3.0，`e8c30af1f2b5cffa6749d032f0f296e17d4e26d0` | 来源未升级；2026-11-12 在 lib/index.js、lib/ledger.js 加本地账本生命周期与依赖寻址补丁，其余文件保留基线。补丁由 scripts/patch-accelerator.mjs 重打，客户端仍只改三个字面量 |
 | [yaml](https://github.com/eemeli/yaml) | 2.9.1，ISC | 从 2026-11-11 审计的 DSH settings 随附版本复制 Node runtime，仅清除 Document.js 一处行末空格；CLI 与运行期共用解析器，来源范围见 `vendor/yaml/SOURCE.md` |
 | [zod](https://github.com/colinhacks/zod) | 4.4.3，MIT | 原加速器清单里的嵌套依赖不会由根包装包自动安装。自带 Node ESM runtime，账本显式用相对路径导入，管理器与 CLI 均不依赖原版或 profile 残留；范围见 vendor/zod/SOURCE.md |
@@ -17,9 +17,9 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 m
 
 ## 2. 实现与检查映射
 
-下表按稳定 ID 定位实现和验证。R1 和 B1–B31 的代理改动由 `scripts/patch-bili-build.mjs` 重打。B25、B26、B28、B29 和 B31 的上游复核方法见 [SELF-FIXES.md](SELF-FIXES.md)。B20 由 `scripts/patch-bili-client.mjs` 在构建时施加。`scripts/patch-bili-agent.mjs` 修正 B7/W5 的 WS 会话身份请求头，并登记 B16 的五项图片预算键和 IMG-12 的 `imageRestoreHostOffload` 开关。
+下表按稳定 ID 定位实现和验证。R1 和 B1–B32 的代理改动由 `scripts/patch-bili-build.mjs` 重打。上游复核方法见 [SELF-FIXES.md](SELF-FIXES.md)。B20 由 `scripts/patch-bili-client.mjs` 在构建时施加。`scripts/patch-bili-agent.mjs` 修正 B7/W5 的 WS 会话身份请求头，并登记 B16 的五项图片预算键和 IMG-12 的 `imageRestoreHostOffload` 开关。
 
-### bili：B1–B31
+### bili：B1–B32
 
 | ID | 实现位置 | 检查与覆盖边界 |
 | --- | --- | --- |
@@ -55,6 +55,7 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 m
 | B29 | 步骤 9c，`patches/client-fold.block.js`。四个 HTTP 入口在折叠对账后、出站估算前，以实际覆盖 ID 重建客户端视图 | `check-client-fold.mjs` 验证边界、重锚和原降级；`check-fold-seam.mjs` 验证实际摘要、工具结果与前缀字节；`check-preflight.mjs`、`check-views.mjs` 验证既有路径；真实网关缓存命中需真机 |
 | B30 | `patches/fold-trace.block.js` 和 `patches/fold-archive.block.js`，由 `patch-bili-build.mjs` 接入压缩、视图、工具入口和共享转发。使用原有调试开关，本地 SQLite 归档独立保留正文 | `check-fold-seam.mjs` 验证关闭开关、完全与部分匹配缺失、出站逐项 SHA-256、工具配对与用量，以及原文字节、重试、头遮盖、容量淘汰、过期和失败隔离 |
 | B31 | `patch-bili-build.mjs` 的 OpenAI watermark 持久化窗口。从 Stage 0 已绑定的核心列表取与解析窗口同长度的尾段 | `check-e2e-mock.mjs` 验证压缩前逐分段 SQLite 引用匹配、两次独立提醒后的出站缩小和工具配对。旧构建在压缩前的断言即失败 |
+| B32 | `patches/openai-reasoning-replay.block.js` 从本会话统一记录核对 OpenAI 全量重发，向 `planReconciliation` 和 `detectUnannouncedHistoryRewrite` 传递证据，沿用 `assembleView` | `check-fold-seam.mjs` 的合成事故进入离线门禁，`--incident-archive` 可对照回放本地原始入站。检查实际出站与 SQLite 中的块、引用、边界。详见 [B32 审计](audits/2026-12-01-openai-reasoning-replay.md) |
 
 IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保留 IMG-10/IMG-10a 的预算注入与卡片，以及 2026-11-22 按用户要求重新放开的 IMG-12（宿主退役占位还原）与 IMG-13（上传超限 413 兜底）。IMG-12/IMG-13 的实现位于 `patches/image-restore.block.js`，由 `scripts/patch-bili-build.mjs` 的步骤 22 插入；mock E2E 覆盖数组与合并字符串两种宿主形态、开关关闭保留占位、413 折叠一次重发（含泛化 `request_too_large` 与中文体积文案）、折叠失败时恢复请求计数与待发送视图，`check-image-restore.mjs` 覆盖还原缓存上限与开关；字符串比较忽略 accelerator 引用差异，只看可见文本与图片结构。旧检查 `check-image-retention.mjs`、`check-host-image-fallback.mjs` 已删除，历史审计仍可读。
 
@@ -86,7 +87,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 
 1. 按根 [AGENTS.md](../AGENTS.md) 和 SPEC 第 7 节完整读规范，记录工作树、当前来源、候选完整提交与全部稳定条款。选定两个来源各自的版本，不直接覆盖唯一 vendor。
 2. 在独立目录检出选定 bili 提交，按其流程执行 `npm ci`、`npm run build`，记录提交、Node/npm 和构建命令。先看上游差异，再对候选运行 `node scripts/patch-bili-build.mjs <新目录>/dist/index.js` 和 `node scripts/patch-bili-agent.mjs <新目录>/dist/agent/dsh-native.js`。保留干净来源以便块修改后重新应用，客户端由 installer 合并时修改。
-3. 逐项核对 B1–B31 和 IMG-01–IMG-13，包括已废弃的图片行为以及仍受支持的图片预算、还原与 413 处理。排查每项跳过、缺锚点或行为变化。上游等价替代须记录对应提交及输入、配置、降级边界，保留稳定编号。
+3. 逐项核对 B1–B32 和 IMG-01–IMG-13，包括已废弃的图片行为以及仍受支持的图片预算、还原与 413 处理。排查每项跳过、缺锚点或行为变化。上游等价替代须记录对应提交及输入、配置、降级边界，保留稳定编号。
 4. 若升级加速器，显式选定提交并传 `--accelerator <目录>`；省略优先本仓库 vendor，不等于自动升级。不得把来源功能记成本项目新增。
 5. 选定来源完整复制后构建候选：
 

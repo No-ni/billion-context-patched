@@ -1446,6 +1446,72 @@ if (!text.includes(watermarkWindowAfter)) {
   replaceOnce("B31 watermark storage keeps pinned message IDs", watermarkWindowBefore, watermarkWindowAfter);
 }
 
+// B32. An ordered OpenAI replay can omit old reasoning and remint core IDs.
+const reasoningReplayStart = "// <bili-openai-reasoning-replay>";
+const reasoningReplayEnd = "// </bili-openai-reasoning-replay>";
+const reasoningReplayBlock = reasoningReplayStart + "\n" +
+  readFileSync(join(here, "patches", "openai-reasoning-replay.block.js"), "latin1").trimEnd() +
+  "\n" + reasoningReplayEnd;
+if (!text.includes(reasoningReplayStart)) {
+  replaceOnce("OpenAI reasoning replay helpers", "async function prepareOpenai(", reasoningReplayBlock + "\nasync function prepareOpenai(");
+} else {
+  const from = text.indexOf(reasoningReplayStart);
+  const to = text.indexOf(reasoningReplayEnd, from);
+  if (to < 0 || text.split(reasoningReplayStart).length !== 2 || text.split(reasoningReplayEnd).length !== 2) {
+    throw new Error("OpenAI reasoning replay: ambiguous helper span");
+  }
+  const old = text.slice(from, to + reasoningReplayEnd.length);
+  if (old !== reasoningReplayBlock) replaceOnce("OpenAI reasoning replay helpers", old, reasoningReplayBlock);
+}
+{
+  const start = "async function prepareOpenai(";
+  const end = "async function prepareGoogle(";
+  const from = text.indexOf(start), to = text.indexOf(end, from);
+  if (from < 0 || to <= from || text.split(start).length !== 2 || text.split(end).length !== 2) {
+    throw new Error("OpenAI reasoning replay: unexpected prepare function boundaries");
+  }
+  const old = text.slice(from, to);
+  let body = old;
+  const reconcile = "const reconcileOutcome=reconcileFoldCoverage(session,msgs,{mode:foldMode,";
+  const proof = 'const __biliReplay=pluginMode&&!isTitleGen&&wpHit===void 0&&!egressSwapApplied&&!dshRebased&&!codexRebased&&foldMode==="repair"?__biliOpenaiReasoningReplay(session,msgs,renderMsgs,knownRefsBefore):null;';
+  body = editInside("OpenAI replay proof", body, reconcile, proof + reconcile + "reasoningReplay:__biliReplay,");
+  body = editInside("OpenAI replay projection", body, CLIENT_FOLD_PROJECT,
+    "if(__biliReplay&&__biliSnapshotAttempts.get(session)?.allowed)renderMsgs=__biliApplyOpenaiReasoningReplay(session,msgs,__biliReplay,log2);" + CLIENT_FOLD_PROJECT);
+  body = editInside("OpenAI replay rewrite decision", body,
+    "detectUnannouncedHistoryRewrite(session,knownRefsBefore,msgs.map(m2=>m2.id),reconcileOutcome)",
+    "detectUnannouncedHistoryRewrite(session,knownRefsBefore,msgs.map(m2=>m2.id),reconcileOutcome,__biliReplay)");
+  if (body !== old) replaceOnce("OpenAI reasoning replay", old, body);
+}
+editFunction("verified reasoning replay fold claims", "reconcileFoldCoverage", body => {
+  const plan = "const plan=planReconciliation(oldOrder,anchors,msgs,covered,positions,new Set(Object.keys(expected)));";
+  return editInside("verified reasoning replay fold claims", body, plan,
+    "const plan=planReconciliation(oldOrder,anchors,msgs,covered,positions,new Set(Object.keys(expected)),opts.reasoningReplay);");
+});
+editFunction("verified reasoning replay plan", "planReconciliation", body => {
+  body = editInside("verified reasoning replay plan parameter", body,
+    "(oldOrder,anchors,msgs,covered,positions,expectedAbsent)", "(oldOrder,anchors,msgs,covered,positions,expectedAbsent,reasoningReplay)");
+  const order = "plan.newOrder=newOrder;plan.nextCanon=canon2;";
+  return editInside("verified reasoning replay plan", body, order, order + `
+if (reasoningReplay) {
+  for (const id of covered) {
+    const claim = reasoningReplay.claims.get(id);
+    if (claim) plan.claims.set(id, claim);
+    else if (!byId2.has(id) && !expectedAbsent.has(id)) plan.unmatched.push(id);
+  }
+  plan.byPos = plan.claims.size;
+  plan.absentEverywhere = plan.unmatched.filter(id => reasoningReplay.omitted.has(id));
+  return plan;
+}
+`);
+});
+editFunction("verified reasoning replay rewrite classification", "detectUnannouncedHistoryRewrite", body => {
+  body = editInside("reasoning replay proof parameter", body,
+    "(session,knownRefsBefore,liveRawIds,reconcile)", "(session,knownRefsBefore,liveRawIds,reconcile,reasoningReplay)");
+  return editInside("reasoning replay rewrite classification", body,
+    "return{detected:rawDetected&&!churnExplained,knownBefore,incomingTotal,knownIncoming,churnExplained}",
+    'if(rawDetected&&reasoningReplay)return{detected:false,knownBefore,incomingTotal,knownIncoming,churnExplained:false};return{detected:rawDetected&&!churnExplained,knownBefore,incomingTotal,knownIncoming,churnExplained}');
+});
+
 if (changed) {
   // The harness loads this build as a module, and a script-mode check is not the
   // same grammar: an anchor that leaves an extra brace can pass one and fail the

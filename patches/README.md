@@ -7,12 +7,13 @@
 - `client-fold.block.js`：B29，HTTP 快照锚定失败时，在折叠对账后按块的实际覆盖 ID 重建客户端视图。步骤 9c 将助手放在 `legacyFor` 与 `parseRow` 之间。
 - `fold-trace.block.js`：B30，调试模式下逐条记录覆盖匹配、消息视图及最终逻辑出站体的指纹。
 - `fold-archive.block.js`：B30，按请求编号归档本地请求正文，独立处理过期、容量淘汰和头字段遮盖。
+- `openai-reasoning-replay.block.js`：B32，OpenAI 全量重发移除旧推理时逐项核对有序历史，渲染、覆盖对账与边界判断共用核验证据。
 - `fork-timestamps.block.js`：B7，实际继承前缀、子消息首次出现及低于父高水位的可见时间证明；克隆和持久化入口由步骤 7 修改。
 - `image-card.*.block.js`：B17，配置页里的 DSH 原生图片预算卡（仅五项数字；B12–B15 已于 0.7.5 删除）。
 - `stream-errors.block.js`：B21，真实流、循环与 WebSocket sink 的中文错误及独立诊断详情。
 - `native-ws-headers.block.js`：native agent 的 WS 权威会话请求头，以 case-insensitive set 覆盖旧标记；由 `patch-bili-agent.mjs` 解析完整 factory 后施加。
 - `preflight.block.js`：B22 的有界快照恢复，以及 B19/B21 的预检错误输出；步骤 22 支持按哨兵替换已有块。
-- B2–B9、B11、B18、B19、B21 在 `scripts/patch-bili-build.mjs` 定点修改原函数；B20 是客户端 bundle 的改动，在 `scripts/patch-bili-client.mjs`，由 `install.mjs` 合并时施加（幂等）。B4/B8 的最终函数体由 B10 替换。按 B1–B26 完整核对，不能只抄旧版本的某一段。
+- B2–B9、B11、B18、B19、B21 在 `scripts/patch-bili-build.mjs` 定点修改原函数；B20 是客户端 bundle 的改动，在 `scripts/patch-bili-client.mjs`，由 `install.mjs` 合并时施加（幂等）。B4/B8 的最终函数体由 B10 替换。按 B1–B32 完整核对，不能只抄旧版本的某一段。
 - B24（流写入轨迹，只写日志）在 `scripts/patch-bili-build.mjs` 步骤 23 内联，不单独成块。
 - B25（客户端关闭按终止事件分类）在步骤 24 与步骤 26 内联：catch 先看 `sawTerminal`，OpenAI 的 `finish_reason` 帧与 Google 一样建立终止证据；上游状态见 [SELF-FIXES.md](../docs/SELF-FIXES.md) 的 SF-01。
 - B26（失败 arm 估算按 token 计）在步骤 25 内联：字符上界以 `Math.ceil(chars/3)` 换算成 token 后再比较；见 SF-02。
