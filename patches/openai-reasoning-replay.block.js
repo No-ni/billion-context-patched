@@ -50,6 +50,10 @@ function __biliOpenaiReasoningReplay(session, incoming, rendered, knownRefs) {
     if (__biliOpenaiReplayMatch(previous, current)) {
       if (current.id !== previous.id) claims.set(previous.id, [current.id]);
       else unchanged.add(current.id);
+      // The stored host id must carry the stable message's timestamp: the next
+      // fastpath rebuilds its prefix from these rows, and a fresh stamp would
+      // move the ACP time tag and break the byte-identical prefix.
+      if (previous.ts !== undefined) current.ts = previous.ts;
       rows.push({
         seq, msgId: previous.id,
         msg: { ...current, ledgerSeq: previous.ledgerSeq, ts: previous.ts },
@@ -104,4 +108,28 @@ function __biliApplyOpenaiReasoningReplay(session, clientMsgs, replay, log) {
   __biliPinViewRecord(session, clientMsgs, replay.view);
   if (replay.removed > 0) log("info", `[${session.id}] [snapshot-render] full replay removed ${replay.removed} historical reasoning core(s)`);
   return replay.view;
+}
+
+// The host re-mints raw ids while the replay keeps the stored ones on the wire.
+// Known-ref accounting must still recognise the host ids next turn, so the
+// stable id's ref becomes visible under every replayed alias. byRef stays on
+// the stable id: that is the id the rendered prefix and block seeds use.
+function __biliAdoptOpenaiReplayRefs(session, replay, log) {
+  const refs = session.state?.messageRefs;
+  if (!refs?.byRaw || !refs?.byRef) return 0;
+  let adopted = 0;
+  for (const [stableId, targets] of replay.claims) {
+    const ref = refs.byRaw[stableId];
+    if (typeof ref !== "string" || ref === BLOCKED_REF) continue;
+    for (const target of targets) {
+      if (typeof target !== "string" || target === stableId || refs.byRaw[target] !== undefined) continue;
+      refs.byRaw[target] = ref;
+      adopted++;
+    }
+  }
+  if (adopted > 0) {
+    log("info", `[${session.id}] [snapshot-render] replayed host id(s) adopted into the ref map: ${adopted} alias(es) for ${replay.claims.size} claimed core(s)`);
+    markDirty(session);
+  }
+  return adopted;
 }

@@ -1473,15 +1473,50 @@ if (!text.includes(reasoningReplayStart)) {
   const old = text.slice(from, to);
   let body = old;
   const reconcile = "const reconcileOutcome=reconcileFoldCoverage(session,msgs,{mode:foldMode,";
-  const proof = 'const __biliReplay=pluginMode&&!isTitleGen&&wpHit===void 0&&!egressSwapApplied&&!dshRebased&&!codexRebased&&foldMode==="repair"?__biliOpenaiReasoningReplay(session,msgs,renderMsgs,knownRefsBefore):null;';
-  body = editInside("OpenAI replay proof", body, reconcile, proof + reconcile + "reasoningReplay:__biliReplay,");
+  // The fastpath may reuse the previous turn's verified replay rather than
+  // downgrading to the id-hit ratio: the watermark hit rebuilds `msgs` from the
+  // seed cores, so the host's re-minted ids are still visible to the proof.
+  const oldProof = 'const __biliReplay=pluginMode&&!isTitleGen&&wpHit===void 0&&!egressSwapApplied&&!dshRebased&&!codexRebased&&foldMode==="repair"?__biliOpenaiReasoningReplay(session,msgs,renderMsgs,knownRefsBefore):null;';
+  const proof = 'const __biliReplay=pluginMode&&!isTitleGen&&!egressSwapApplied&&!dshRebased&&!codexRebased&&foldMode==="repair"?__biliOpenaiReasoningReplay(session,msgs,renderMsgs,knownRefsBefore):null;';
+  const replayOption = "reasoningReplay:__biliReplay,";
+  const oldInjection = oldProof + reconcile + replayOption;
+  const injection = proof + reconcile + replayOption;
+  // A rebuild may start from a build that already carries 0.8.7's injection.
+  // Replace it as a unit: dropping only the proof left a second reconcile
+  // option behind, and dropping only the option would duplicate the proof.
+  const doubledOption = reconcile + replayOption + replayOption;
+  if (body.includes(doubledOption)) body = body.replace(doubledOption, reconcile + replayOption);
+  if (!body.includes(injection)) {
+    if (body.includes(oldInjection)) body = body.replace(oldInjection, injection);
+    else {
+      if (body.includes(oldProof)) body = body.replace(oldProof, "");
+      if (body.includes(reconcile + replayOption)) body = body.replace(reconcile + replayOption, reconcile);
+      body = editInside("OpenAI replay proof", body, reconcile, injection);
+    }
+  }
   body = editInside("OpenAI replay projection", body, CLIENT_FOLD_PROJECT,
     "if(__biliReplay&&__biliSnapshotAttempts.get(session)?.allowed)renderMsgs=__biliApplyOpenaiReasoningReplay(session,msgs,__biliReplay,log2);" + CLIENT_FOLD_PROJECT);
+  const reconcileEnd = 'storedRowLookup:foldMode==="off"?void 0:storedRowLookupFor(sessionId)});';
+  body = editInside("OpenAI replay ref adoption", body, reconcileEnd,
+    reconcileEnd + "if(__biliReplay)__biliAdoptOpenaiReplayRefs(session,__biliReplay,log2);");
   body = editInside("OpenAI replay rewrite decision", body,
     "detectUnannouncedHistoryRewrite(session,knownRefsBefore,msgs.map(m2=>m2.id),reconcileOutcome)",
     "detectUnannouncedHistoryRewrite(session,knownRefsBefore,msgs.map(m2=>m2.id),reconcileOutcome,__biliReplay)");
+  body = editInside("OpenAI replay adaptation detail", body,
+    "known; fold-reconcile re-anchored every covered id (0 unmatched) \\u2014 bili-side id re-mint across builds (#3642), not a client rewrite \\u2014 no compaction boundary (#4131)",
+    'known; ${rewrite.reasoningOnlyResidual?"reasoning-only replay verified every text/tool core (omitted reasoning tolerated)":"fold-reconcile re-anchored every covered id (0 unmatched)"} \\u2014 model/provider id re-mint or cross-build churn (#3642/#4131), not a client rewrite \\u2014 no compaction boundary');
+  body = editInside("OpenAI replay adaptation log", body,
+    "explained by fold-reconcile full re-anchor (0 unmatched) \\u2014 skipping compaction boundary (#4131/#3642)",
+    '${rewrite.reasoningOnlyResidual?"explained by the verified reasoning-only replay":"explained by fold-reconcile full re-anchor (0 unmatched)"} \\u2014 skipping compaction boundary (#4131/#3642)');
   if (body !== old) replaceOnce("OpenAI reasoning replay", old, body);
 }
+// A replayed host id carries the stable message's ts so the persisted row keeps
+// the ACP time tag; the watermark head check compares wire content, not bili
+// bookkeeping stamps, or the next fastpath would call that a prefix drift.
+editFunction("watermark head content ignores bili stamps", "headCoreContentDiffers", body =>
+  editInside("watermark head content stamps", body,
+    "const strip=c=>{const rest={...c};delete rest.id;return rest};",
+    "const strip=c=>{const rest={...c};delete rest.id;delete rest.ts;delete rest.ledgerSeq;return rest};"));
 editFunction("verified reasoning replay fold claims", "reconcileFoldCoverage", body => {
   const plan = "const plan=planReconciliation(oldOrder,anchors,msgs,covered,positions,new Set(Object.keys(expected)));";
   return editInside("verified reasoning replay fold claims", body, plan,
@@ -1507,9 +1542,48 @@ if (reasoningReplay) {
 editFunction("verified reasoning replay rewrite classification", "detectUnannouncedHistoryRewrite", body => {
   body = editInside("reasoning replay proof parameter", body,
     "(session,knownRefsBefore,liveRawIds,reconcile)", "(session,knownRefsBefore,liveRawIds,reconcile,reasoningReplay)");
-  return editInside("reasoning replay rewrite classification", body,
-    "return{detected:rawDetected&&!churnExplained,knownBefore,incomingTotal,knownIncoming,churnExplained}",
-    'if(rawDetected&&reasoningReplay)return{detected:false,knownBefore,incomingTotal,knownIncoming,churnExplained:false};return{detected:rawDetected&&!churnExplained,knownBefore,incomingTotal,knownIncoming,churnExplained}');
+  const base = "return{detected:rawDetected&&!churnExplained,knownBefore,incomingTotal,knownIncoming,churnExplained}";
+  // 0.8.7 inserted its replay return immediately before this base return. Keep
+  // the new classified return alone: a rebuild from 0.8.7 would otherwise leave
+  // the old unconditional return first, making the reasoningOnlyResidual fields
+  // dead code.
+  const oldReplayReturn = 'if(rawDetected&&reasoningReplay)return{detected:false,knownBefore,incomingTotal,knownIncoming,churnExplained:false};';
+  if (body.includes(oldReplayReturn)) body = body.replace(oldReplayReturn, "");
+  body = editInside("reasoning replay rewrite classification", body, base,
+    'if(rawDetected&&reasoningReplay)return{detected:false,knownBefore,incomingTotal,knownIncoming,churnExplained:false,reasoningOnlyResidual:true,reasoningReplay:true};return{detected:rawDetected&&!churnExplained,knownBefore,incomingTotal,knownIncoming,churnExplained,reasoningOnlyResidual:reconcile!==void 0&&reconcile!==null&&reconcile.reasoningOnlyResidual===true,reasoningReplay:!!reasoningReplay}');
+  return editInside("reasoning-only residual rewrite classification", body,
+    'const churnExplained=rawDetected&&reconcile!==void 0&&reconcile!==null&&(reconcile.kind==="reanchored"||reconcile.kind==="resend")&&reconcile.unmatched===0;',
+    'const churnExplained=rawDetected&&reconcile!==void 0&&reconcile!==null&&(((reconcile.kind==="reanchored"||reconcile.kind==="resend")&&reconcile.unmatched===0)||reconcile.reasoningOnlyResidual===true);');
+});
+editFunction("reasoning-only residual classification", "reconcileFoldCoverage", body => {
+  const drop = 'const reasoningOnlyDrop=plan.claims.size===0&&realUnmatched.length>0&&realUnmatched.every(id=>anchors[id]?.c==="reasoning");';
+  body = editInside("reasoning-only residual classification", body, drop,
+    drop + '\nconst reasoningOnlyResidual=mode==="repair"&&realUnmatched.length>0&&realUnmatched.every(id=>anchors[id]?.c==="reasoning");');
+  return editInside("reasoning-only residual outcome", body,
+    "unmatched:realUnmatched.length,expectedRetired:expectedSize}}",
+    "unmatched:realUnmatched.length,reasoningOnlyResidual,expectedRetired:expectedSize}}");
+});
+// The 0.8.7 incident pruned refs for still-active blocks even though the host
+// had not compacted anything. Never drop a ref an active block still anchors.
+editFunction("compaction archive active ref protection", "applyCompactionArchive", body => {
+  const refs = "const{byRaw,byRef}=session.state.messageRefs;const droppedIds=new Set(Object.keys(byRaw).filter(id=>id!==REF_FLOOR_RAW_ID&&!liveRawIds.has(id)));";
+  body = editInside("compaction archive protected ids", body, refs,
+    "const{byRaw,byRef}=session.state.messageRefs;const protectedIds=new Set(liveRawIds);for(const block of session.state.blocks){if(!block.active||block.retired)continue;for(const id of [...(block.effectiveMessageIds??[]),...(block.directMessageIds??[])])protectedIds.add(id)}const droppedIds=new Set(Object.keys(byRaw).filter(id=>id!==REF_FLOOR_RAW_ID&&!protectedIds.has(id)));");
+  body = editInside("compaction archive protected prune", body,
+    "pruneRefsToLiveIds(session,liveRawIds,byRaw,byRef);",
+    "pruneRefsToLiveIds(session,protectedIds,byRaw,byRef);const __biliLostActiveRefs=session.state.blocks.filter(block=>block.active&&!block.retired&&(block.effectiveMessageIds??[]).length>0&&block.effectiveMessageIds.every(id=>!session.state.messageRefs.byRaw[id])).map(block=>block.blockId);if(__biliLostActiveRefs.length>0)log2(\"warn\",`[${session.id}] native compaction boundary left active block(s) ${__biliLostActiveRefs.join(\", \")} without any ref entry`);");
+  return editInside("compaction archive protected log", body,
+    "pruned ref maps to ${liveRawIds.size} live raw id(s)${coverageNote}`",
+    'pruned ref maps to ${liveRawIds.size} live raw id(s)${protectedIds.size>liveRawIds.size?` (${protectedIds.size-liveRawIds.size} active-block ref id(s) retained)`:""}${coverageNote}`');
+});
+// A model/provider switch replays the same conversation under new ids: keep the
+// adoption event in the ledger but describe it as handled, not as a conflict.
+editFunction("conflict adaptation classification", "formatConflictSection", body => {
+  const meaningful = "const meaningful=events.filter(e=>!isNeutralEvent(e));";
+  body = editInside("conflict adaptation events", body, meaningful,
+    'const isAdaptationEvent=e=>e.kind==="id-churn-adoption"||e.kind==="model-switch-adapted";const meaningful=events.filter(e=>!isNeutralEvent(e)&&!isAdaptationEvent(e));const adaptationOnly=meaningful.length===0&&events.some(isAdaptationEvent);');
+  return editInside("conflict adaptation advice", body, "let advice;if(meaningful.length===0){",
+    'let advice;if(adaptationOnly){advice="The events above are model/provider switches or cross-build id re-mints that bili already adopted: the fold snapshot, refs and tool pairs were preserved and no history was rewritten. There is no second compressor to hunt for; no action needed."}else if(meaningful.length===0){');
 });
 
 if (changed) {

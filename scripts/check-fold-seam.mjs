@@ -37,10 +37,10 @@ for (let i = 0; i < argv.length; i++) {
   else if (argv[i] === "--keep") keep = true;
   else if (argv[i] === "--reasoning-replay") replay = true;
   else if (argv[i] === "--incident-archive" && argv[i + 1]) { replay = true; incidentArchive = resolve(argv[++i]); }
-  else if (argv[i] === "--help") { console.log("usage: node scripts/check-fold-seam.mjs [--bili <package|dist/index.js>] [--expect folded|regressed] [--tail-tokens <n>] [--reasoning-replay | --incident-archive <requests.sqlite>] [--keep]"); process.exit(0); }
+  else if (argv[i] === "--help") { console.log("usage: node scripts/check-fold-seam.mjs [--bili <package|dist/index.js>] [--expect folded|regressed|regressed-087] [--tail-tokens <n>] [--reasoning-replay | --incident-archive <requests.sqlite>] [--keep]"); process.exit(0); }
   else throw new Error("unknown argument: " + argv[i]);
 }
-assert(expect === "folded" || expect === "regressed", "--expect must be folded or regressed");
+assert(expect === "folded" || expect === "regressed" || expect === "regressed-087", "--expect must be folded, regressed or regressed-087");
 const entry = bili.endsWith(".js") ? bili : join(bili, "dist/index.js");
 assert(existsSync(entry), "candidate not found: " + entry);
 
@@ -110,6 +110,25 @@ async function stopProxy(run) {
   if (!run.exit) { run.child.kill("SIGKILL"); await run.exited; }
 }
 const headers = cid => ({ "x-bili-plugin": "fold-seam-e2e", "x-bili-plugin-conversation": cid, "x-bili-plugin-agent": "main", "x-bili-plugin-model": "mock-model", "x-bili-plugin-context-window": "4000", "x-accel-compress": "off", "x-accel-rid": randomUUID() });
+// DSH pins one id per core message (an assistant turn splits into a reasoning
+// core, a text core and one core per tool call). Keep the ids of early wire
+// messages stable and mint fresh ones for the rest, so a provider switch looks
+// like the real incident: some pre-turn refs still match, most do not.
+function coreIdList(messages, tag, keep = () => false) {
+  const ids = [];
+  for (const [wireIndex, message] of messages.entries()) {
+    if (wireIndex === 0 && (message.role === "system" || message.role === "developer")) continue;
+    const id = kind => keep(wireIndex) ? `stable_${wireIndex}_${kind}` : `${tag}_${wireIndex}_${kind}`;
+    if (message.role === "assistant") {
+      if (typeof message.reasoning_content === "string" && message.reasoning_content.length > 0) ids.push(id("r"));
+      if (typeof message.content === "string" && message.content.length > 0) ids.push(id("t"));
+      for (const [index, call] of (message.tool_calls ?? []).entries()) ids.push(id("c" + index + "_" + call.id));
+    } else {
+      ids.push(id("m"));
+    }
+  }
+  return ids;
+}
 const chat = (cid, messages) => json(proxy.port, "/bili/" + gateway.origin + "/v1/chat/completions", { model: "mock-model", max_tokens: 4096, stream: false, messages }, headers(cid));
 const snapshot = async cid => { const result = await json(proxy.port, "/__bili/plugin/snapshot?conversationId=" + encodeURIComponent(cid)); assert.equal(result.status, 200, result.text); assert.equal(result.body.ok, true, result.text); return result.body; };
 const detail = async id => { const result = await json(proxy.port, "/__bili/sessions/" + encodeURIComponent(id) + "/detail"); assert.equal(result.status, 200, result.text); return result.body; };
@@ -471,7 +490,7 @@ async function checkReasoningReplay() {
   const cid = "fold-reasoning-replay";
   const summary = "REASONING_REPLAY_FOLD_SUMMARY";
   const original = [{ role: "system", content: "Replay test" }, { role: "user", content: "Replay retained start" }];
-  for (let i = 0; i < 32; i++) {
+  for (let i = 0; i < 48; i++) {
     const id = "call_replay_" + i;
     original.push(
       { role: "assistant", content: null, reasoning_content: "OLD_REPLAY_REASONING_" + i, tool_calls: [
@@ -494,24 +513,26 @@ async function checkReasoningReplay() {
   const context = incidentArchive ? 572000 : 16000;
   configuration.providers[gateway.origin].models[model] = { context, output: 512 };
   proxy = await startProxy(true);
-  const send = async (messages, extra = {}) => {
+  const send = async (messages, extra = {}, extraHeaders = {}) => {
     const response = await json(proxy.port, "/bili/" + gateway.origin + "/v1/chat/completions",
       { model, max_tokens: 512, stream: false, messages, ...extra },
       { ...headers(cid), "x-bili-plugin": "dsh", "x-bili-plugin-agent": "dsh",
-        "x-bili-plugin-model": model, "x-bili-plugin-context-window": String(context) });
+        "x-bili-plugin-model": model, "x-bili-plugin-context-window": String(context), ...extraHeaders });
     assert.equal(response.status, 200, "replay HTTP status");
     return capturedMessages();
   };
-  const hostIds = turns[0].slice(1).map((_, index) => "host-" + index);
-  await send(turns[0], { biliMsgIds: hostIds, reasoning_effort: "high" });
+  const keepWire = 5;
+  const seedIds = coreIdList(turns[0], "stable", () => true);
+  const switchIds = messages => coreIdList(messages, "switch1", wireIndex => wireIndex < keepWire);
+  await send(turns[0], { ...(incidentArchive ? {} : { biliMsgIds: seedIds }), reasoning_effort: "high" });
   const { sessionId, orderedMessages } = await snapshot(cid);
   const refs = orderedMessages.filter(message => /^m\d+$/.test(message.ref));
   const start = incidentArchive ? 4 : 1;
-  const end = incidentArchive ? 170 : 48;
+  const end = incidentArchive ? 170 : 140;
   assert(refs[end], "seed transcript must expose the full fold range");
   const fold = await compressTool(cid, JSON.stringify([{ startId: refs[start].ref, endId: refs[end].ref, summary }]));
   assert.equal(fold.body.outcome, "applied", fold.text);
-  const beforeSwitch = await send(turns[0], { biliMsgIds: hostIds, reasoning_effort: "high" });
+  const beforeSwitch = await send(turns[0], { ...(incidentArchive ? {} : { biliMsgIds: seedIds }), reasoning_effort: "high" });
 
   const savedState = () => {
     const db = new DatabaseSync(join(sessions, "index.db"), { readOnly: true });
@@ -519,7 +540,8 @@ async function checkReasoningReplay() {
       const { metadata_json } = db.prepare("SELECT metadata_json FROM sessions WHERE session_id = ?").get(sessionId);
       return {
         refs: new Map(db.prepare("SELECT raw_id, ref FROM refs WHERE session_id = ?").all(sessionId).map(row => [row.raw_id, row.ref])),
-        blocks: db.prepare("SELECT block_id, active FROM blocks WHERE session_id = ? ORDER BY ord").all(sessionId),
+        blocks: db.prepare("SELECT block_id, active, payload_json FROM blocks WHERE session_id = ? ORDER BY ord").all(sessionId)
+          .map(row => ({ blockId: row.block_id, active: row.active === 1, effectiveMessageIds: JSON.parse(row.payload_json).effectiveMessageIds ?? [] })),
         boundary: JSON.parse(metadata_json).compactionBoundary,
       };
     } finally { db.close(); }
@@ -527,29 +549,50 @@ async function checkReasoningReplay() {
   await eventually(() => savedState().blocks.length === 1, "the active block persisted");
   const before = savedState();
   const logStart = proxyLog().length;
-  const one = await send(turns[1], { reasoning_effort: "max" });
-  const two = await send(turns[2], { reasoning_effort: "max" });
+  const one = incidentArchive
+    ? await send(turns[1], { reasoning_effort: "max" })
+    : await send(turns[1], { biliMsgIds: switchIds(turns[1]), reasoning_effort: "max" }, { "x-bili-pf-count": String(turns[0].length) });
+  const twoHeaders = incidentArchive ? {} : { "x-bili-pf-count": String(turns[1].length) };
+  const two = incidentArchive
+    ? await send(turns[2], { reasoning_effort: "max" })
+    : await send(turns[2], { biliMsgIds: switchIds(turns[2]), reasoning_effort: "max" }, twoHeaders);
   const after = savedState();
+  const log = proxyLog().slice(logStart);
   const oldReasoning = new Set(turns[0].map(message => message.reasoning_content).filter(Boolean));
   const newReasoning = turns[2].map(message => message.reasoning_content).filter(Boolean);
   const replayEvidence = {
     firstOldReasoning: one.filter(message => oldReasoning.has(message.reasoning_content)).length,
     secondOldReasoning: two.filter(message => oldReasoning.has(message.reasoning_content)).length,
     oldRefs: before.refs.size,
+    newRefs: after.refs.size,
     removedRefs: [...before.refs].filter(([id, ref]) => after.refs.get(id) !== ref).length,
     nativeBoundary: !!after.boundary,
+    fastpathHit: /fastpath HIT/.test(log),
   };
   console.log("reasoning replay evidence: " + JSON.stringify(replayEvidence));
+  if (!incidentArchive) assert.equal(replayEvidence.fastpathHit, true, "the second post-switch request must exercise the watermark fastpath");
   if (expect === "regressed") {
     assert(replayEvidence.firstOldReasoning > 0 && replayEvidence.nativeBoundary && replayEvidence.removedRefs > 0,
       "old build must resend old reasoning and prune refs at a false boundary");
+    return;
+  }
+  if (expect === "regressed-087") {
+    assert.equal(replayEvidence.firstOldReasoning, 0, "0.8.7 already removes old reasoning on the first replay");
+    assert.equal(replayEvidence.nativeBoundary, true, "0.8.7 must misread the reasoning-only fastpath continuation as a rewrite");
+    assert(replayEvidence.removedRefs > 0, "0.8.7 must prune refs at the false boundary");
+    assert.match(log, /unannounced client history rewrite detected/, "0.8.7 must log the false rewrite");
     return;
   }
   assert.equal(replayEvidence.firstOldReasoning, 0);
   assert.equal(replayEvidence.secondOldReasoning, 0);
   assert.equal(replayEvidence.nativeBoundary, false);
   assert.equal(replayEvidence.removedRefs, 0);
-  assert.deepEqual(after.blocks, before.blocks);
+  assert(replayEvidence.newRefs >= replayEvidence.oldRefs, "replayed host ids must not shrink the ref map");
+  assert.deepEqual(after.blocks.map(block => [block.blockId, block.active]), before.blocks.map(block => [block.blockId, block.active]),
+    "the replay must keep the same active blocks");
+  assert.deepEqual(after.blocks.map(block => block.effectiveMessageIds.length), before.blocks.map(block => block.effectiveMessageIds.length),
+    "the replay must keep the same covered span");
+  assert.doesNotMatch(log, /fold coverage mismatch/);
   assert(newReasoning.length > 0 && newReasoning.every(reasoning => two.some(message => message.reasoning_content === reasoning)));
   const summaryIndices = [one, two].map(messages => messages.flatMap((message, index) =>
     typeof message.content === "string" && message.content.includes(summary) ? [index] : []));
@@ -569,14 +612,67 @@ async function checkReasoningReplay() {
     }
     assert.equal(seen.size, 0, "each surviving tool call needs a result");
   }
-  assert.doesNotMatch(proxyLog().slice(logStart), /kernel transform failed|unannounced client history rewrite detected|native compaction boundary|\[acp-proxy: compress requested/);
+  assert.doesNotMatch(log, /kernel transform failed|unannounced client history rewrite detected|native compaction boundary|block-unanchored|legacy fallback|\[acp-proxy: compress requested/);
+  if (!incidentArchive) {
+    // A host may re-mint ids again on a later projection, so none of the ids
+    // adopted from the first switch are on the wire. Old reasoning is already
+    // gone, so the replay proof has nothing to remove here: the reconcile
+    // residual classification alone has to keep the boundary shut without
+    // dropping any refs or block coverage.
+    const remintIds = coreIdList(turns[2], "switch2", wireIndex => wireIndex < keepWire);
+    const remintStart = proxyLog().length;
+    const three = await send(turns[2], { biliMsgIds: remintIds, reasoning_effort: "max" });
+    const remintLog = await eventually(() => {
+      const current = proxyLog().slice(remintStart);
+      return /replayed host id\(s\) adopted/.test(current) && current;
+    }, "the second id re-mint must enter the verified replay path");
+    const reminted = savedState();
+    assert.equal(reminted.boundary, undefined, "a second id re-mint must not write a compaction boundary");
+    assert.doesNotMatch(remintLog, /unannounced client history rewrite detected|native compaction boundary/);
+    assert.deepEqual(reminted.blocks.map(block => [block.blockId, block.active]), before.blocks.map(block => [block.blockId, block.active]));
+    assert.deepEqual(reminted.blocks.map(block => block.effectiveMessageIds.length), before.blocks.map(block => block.effectiveMessageIds.length));
+    assert(reminted.refs.size >= after.refs.size, "the second id re-mint must not shrink the ref map");
+    assert.deepEqual(three.filter(message => oldReasoning.has(message.reasoning_content)), []);
+    assert.equal(JSON.stringify(three.slice(0, two.length)), JSON.stringify(two), "the third wire prefix must be byte-identical");
+  }
+  const assertNoHalfPruned = state => {
+    for (const block of state.blocks.filter(block => block.active)) {
+      assert(block.effectiveMessageIds.length === 0 || block.effectiveMessageIds.some(id => state.refs.has(id)),
+        "active block " + block.blockId + " kept no ref for any effective id after a boundary");
+    }
+  };
+
+  // A real tool identity change must still be a conflict even though old
+  // reasoning is omitted: the reasoning-only exemption must not swallow it.
+  const toolAt = turns[2].findIndex(message => message.role === "tool" && message.tool_call_id === "call_replay_0");
+  assert(toolAt > 0, "the fixture must contain the first tool result");
+  const retooled = turns[2].map((message, index) => index === toolAt
+    ? { ...message, tool_call_id: "call_tampered_identity" } : message);
+  const retoolStart = proxyLog().length;
+  await send(retooled, { biliMsgIds: coreIdList(retooled, "retool", wireIndex => wireIndex < keepWire) });
+  await eventually(() => /unannounced client history rewrite detected/.test(proxyLog().slice(retoolStart)),
+    "a changed tool identity must still trigger the boundary");
+  assert(savedState().boundary, "the tool identity boundary must be persisted");
+  assertNoHalfPruned(savedState());
+
+  // Dropping a covered tool result is a real body loss, not a reasoning-only
+  // replay: the exemption must not swallow it.
+  const tamperAt = turns[2].findIndex((message, index) => index > keepWire && index < 40 && message.role === "tool");
+  assert(tamperAt > keepWire, "the fixture must contain a covered tool result outside the stable id window");
+  const tampered = turns[2].filter((_message, index) => index !== tamperAt);
+  const tamperStart = proxyLog().length;
+  await send(tampered, { biliMsgIds: coreIdList(tampered, "tamper", wireIndex => wireIndex < 5) });
+  await eventually(() => /unannounced client history rewrite detected/.test(proxyLog().slice(tamperStart)),
+    "a dropped body/tool message must still trigger the boundary");
+  assert(savedState().boundary, "the body-loss boundary must be persisted");
+  assertNoHalfPruned(savedState());
 
   const replacement = turns[2].slice(0, 3).concat(Array.from({ length: 60 }, (_, index) => ({
     role: "user", content: "An independent replacement transcript " + index,
   })));
   const replacementStart = proxyLog().length;
-  await send(replacement);
-  assert.match(proxyLog().slice(replacementStart), /unannounced client history rewrite detected/,
+  await send(replacement, { biliMsgIds: coreIdList(replacement, "replace", wireIndex => wireIndex < 5) });
+  await eventually(() => /unannounced client history rewrite detected/.test(proxyLog().slice(replacementStart)),
     "replacing real history must still trigger the boundary");
   assert(savedState().boundary, "the real history rewrite boundary must be persisted");
 }

@@ -10,6 +10,7 @@
 | [发布流程](RELEASING.md) | 本地准备、提交审阅、CI 核验与失败重跑 |
 | [实现历史](PATCHES.md) | 补丁细节、历史方案与测量记录 |
 | [自修复记录](SELF-FIXES.md) | 上游尚未修复、由本仓库自行修复的行为，以及合并上游时的复核方法 |
+| [切换供应商后的快速路径续轮](audits/2026-12-09-model-switch-fastpath-replay.md) | B32 补充：续轮 `fastpath HIT` 误报 `unannounced-rewrite`、裁剪引用与半清理状态的根因、引用别名、负向用例与模拟验收 |
 | [0.8.7 全量重发移除旧推理](audits/2026-12-01-openai-reasoning-replay.md) | B32，切换供应商后首轮混入旧推理、续轮误裁引用的根因、合成回归与本机归档回放 |
 | [0.8.6 全量重发的消息身份](audits/2026-11-30-watermark-fold-identity.md) | B31，压缩显示成功但出站继续增长的根因、事故回放与永久回归 |
 | [0.8.5 逐条折叠诊断](audits/2026-11-30-fold-trace.md) | B30，部分覆盖故障的日志缺口、诊断字段和回归核对 |

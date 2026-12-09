@@ -1088,3 +1088,13 @@ OpenAI 快速路径命中后，Stage 0 已绑定的核心列表和原解析列�
 供应商切换后的全量重发改变了推理字段和核心 ID。快照的尾部锚点仍能匹配，但它继续采用旧前缀。下一轮旧 ID 重合率低，原边界推断将这次投影变化记作宿主压缩并裁剪引用。
 
 OpenAI 插件道在全量解析时按顺序对照统一记录中的上轮核心与本次入站。正文、工具身份和保留的推理须逐项相等，仅允许省略旧推理与追加尾部。核验通过后，对账使用已核实的 ID 映射，快照使用当前入站内容并保留原折叠锚点。相同证据用于阻止基于低重合率的边界误判。事故数据及复跑方式见 [B32 审计](audits/2026-12-01-openai-reasoning-replay.md)。
+
+## 47. 2026-12-09：快速路径续轮复用推理重放证据（B32 补充）
+
+**现象**：会话 `session-9ce87fd7-3c8d-40b2-a0a7-dd4983e8138d` 从 `test/deepseek-v4.1-flash` 切到另一个供应商的同一模型后，首轮全量解析已经正确重锚并移除旧推理，续轮命中 `watermark fastpath HIT T=563` 却仍写 `unannounced client history rewrite detected (199/563)`，把 827 个引用裁到 563 条，b1/b2 仍是 active，`archivedBlocks` 为空。
+
+**根因**：`reconcileFoldCoverage` 已算出 `reasoningOnlyDrop` 并判定「fold substrate healthy」，但 outcome 仍是 `kind:"unmatched", unmatched:177`；`detectUnannouncedHistoryRewrite` 只接受 `reanchored/resend && unmatched===0`。B32 的逐项证据又被补丁里的 `wpHit===void 0` 限制在全量解析轮，续轮只剩切换前的旧 ID 参与命中率判断。首轮重锚出的新宿主 ID 也没有写入 `messageRefs.byRaw`。最后 `applyCompactionArchive` 在没有停用块时仍裁剪引用，留下 active 块 + 引用缺失的半清理状态。
+
+**修复**：reconcile 增加 `reasoningOnlyResidual`，只在 repair 模式且剩余未匹配项全是 reasoning core 时为真；边界判断接受该结果，同时保留 `reasoningReplay` 直接证据。快速路径不再跳过 `__biliOpenaiReasoningReplay`，核验通过才抑制边界。重放出的宿主 ID 作为稳定 ID 的引用别名写入 `byRaw`，`byRef` 仍指向稳定 ID。重放行继承稳定行的 `ts`，watermark 的 head 比较忽略 bili 自己的 `ts`/`ledgerSeq`。`applyCompactionArchive` 把活动块的有效/直接消息 ID 并入保留集合，并记录 active 块全部失去引用的异常。冲突账本仍记 `id-churn-adoption`，文案改为已处理的模型/供应商切换。补丁器把 0.8.7 的旧注入作为整体替换，重建时清掉旧 `reasoningReplay` 返回行和重复参数，避免重放路径的新分类字段被短路成死代码。
+
+**验证**：`check-fold-seam.mjs --reasoning-replay` 用宿主 ID 重分配 + 续轮 `fastpath HIT` 复现，并追加一轮再次整体换 ID 的请求（重放建立新别名、无边界、前缀逐字节一致）。保存的 0.8.7 构建 `--expect regressed-087`：`nativeBoundary:true`、`removedRefs:143`；候选：`nativeBoundary:false`、`removedRefs:0`、`newRefs:246`、前缀逐字节一致。负向用例覆盖工具身份变化、删除覆盖范围内的工具结果和整段历史替换。证据与未覆盖项见 [审计](audits/2026-12-09-model-switch-fastpath-replay.md)。
