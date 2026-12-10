@@ -61,6 +61,14 @@ gh workflow run release.yml --repo No-ni/billion-context-patched --ref vX.Y.Z -f
 
 DSH Market 的 [发行目录](../market/plugins.json) 使用 `releases/latest/download/bili-context-patch.tgz`，固定文件名贯穿各版。发布门禁会拒绝带版本号的文件名、固定到某个标签的地址、包名不匹配以及缺失或校验失败的附件。公开目录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 独立维护，登记相同的 `tarball` 地址后，市场从最新发行标签读取版本。
 
+公开条目缺少 `tarball` 时，市场按 `github:` 源码安装：更新按钮显示提交 SHA 而不是版本号，更新日志在已装版本不旧于最新 Release 时回退到提交列表。这不是插件内的版本号问题。发布后核对条目仍带该字段：
+
+```sh
+curl -s https://raw.githubusercontent.com/awesome-dsh-plugin/awesome-dsh-plugin/main/data/plugins/No-ni__billion-context-patched.yml | grep '^tarball:'
+```
+
+已经按 `github:` 源码安装的档案不会自动迁移到发行包，需要在市场重新安装一次；此后更新检查才走发行标签。
+
 ## 5. 核验与失败收尾
 
 ```sh
