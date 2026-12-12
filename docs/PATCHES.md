@@ -1098,3 +1098,13 @@ OpenAI 插件道在全量解析时按顺序对照统一记录中的上轮核心�
 **修复**：reconcile 增加 `reasoningOnlyResidual`，只在 repair 模式且剩余未匹配项全是 reasoning core 时为真；边界判断接受该结果，同时保留 `reasoningReplay` 直接证据。快速路径不再跳过 `__biliOpenaiReasoningReplay`，核验通过才抑制边界。重放出的宿主 ID 作为稳定 ID 的引用别名写入 `byRaw`，`byRef` 仍指向稳定 ID。重放行继承稳定行的 `ts`，watermark 的 head 比较忽略 bili 自己的 `ts`/`ledgerSeq`。`applyCompactionArchive` 把活动块的有效/直接消息 ID 并入保留集合，并记录 active 块全部失去引用的异常。冲突账本仍记 `id-churn-adoption`，文案改为已处理的模型/供应商切换。补丁器把 0.8.7 的旧注入作为整体替换，重建时清掉旧 `reasoningReplay` 返回行和重复参数，避免重放路径的新分类字段被短路成死代码。
 
 **验证**：`check-fold-seam.mjs --reasoning-replay` 用宿主 ID 重分配 + 续轮 `fastpath HIT` 复现，并追加一轮再次整体换 ID 的请求（重放建立新别名、无边界、前缀逐字节一致）。保存的 0.8.7 构建 `--expect regressed-087`：`nativeBoundary:true`、`removedRefs:143`；候选：`nativeBoundary:false`、`removedRefs:0`、`newRefs:246`、前缀逐字节一致。负向用例覆盖工具身份变化、删除覆盖范围内的工具结果和整段历史替换。证据与未覆盖项见 [审计](audits/2026-12-09-model-switch-fastpath-replay.md)。
+
+## 48. 2026-12-11：大历史 fork 的延迟解析被误判（B33）
+
+**现象**：父会话最后请求约 67k input token，fork 首轮却发送约 657k，入出站均为 2.2 MiB；第二轮仍约 663k，直到子会话重新压缩才回到约 46k。父子关系已正确写入，已安装 0.8.8 的父关系和继承补丁也与仓库产物一致，因此不是旧补丁未安装。public fork snapshot 提前返回 `SNAPSHOT_UNAVAILABLE: multimodal or opaque content cannot be compared by text`，使后续块、引用与 pin 的继承没有机会执行。
+
+**根因修正**：完整宿主记录未发现图片、音频或文件附件，不能将错误文案当成真实多模态证据；纯推理编码不兼容也只是排查中的假设。大于 1 MiB 的 OpenAI 插件全量重发为了避免常驻整份历史，先用 `synthesizeTopLevel` 解析外围字段并置 `messages=null`。`preparePluginWireMetadata` 在历史物化前检查 `messages ?? input ?? contents`，得到 undefined，错误地持久化了不可比较判定。`rememberPluginMessages` 又仅在请求哈希变化时重算，旧 false 可以一直保留。同一合成请求用完整解析得到 true，用延迟解析得到 false，两个构建都能复现；事故原始请求体未归档，不能称为逐字节事故回放。
+
+**修复**：`patches/fork-wire-comparability.block.js` 对已物化历史保留原校验；对内部延迟占位从原始请求扫描全部消息跨度并逐条校验，不常驻第二份完整历史。`scripts/patch-fork-wire.mjs` 由 proxy/native 两补丁器共用，完整函数边界替换且拒绝不一致的已有块。证明版本使同哈希的旧判定在下一份真实历史到达时重算并落盘，不清空压缩块、引用或用户历史。真实附件、未知内容、解析失败和 fork 冲突仍按原边界拒绝。
+
+**验证与边界**：`check-fork-wire.mjs` 对最终两构建检查解析策略一致、旧判定迁移及字节幂等，并支持保存的旧构建 `--expect-regressed` 对照；`check-e2e-mock.mjs --fork-only` 通过完整 native 收养和真实回环代理验证首发前已有摘要，首发 21,214 B（完整历史 1,388,828 B），覆盖八组相邻场景。分叉点切进压缩块时只能展开实际继承片段，不能采用含父会话未来内容的摘要；本条不承诺所有多模态和跨块分叉都与父末轮一样小。完整门禁与未覆盖项见 [B33 审计](audits/2026-12-11-fork-wire-comparability.md)。

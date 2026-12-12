@@ -44,6 +44,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { uniqueBlockSpan } from "./patch-bili-client.mjs";
+import { patchForkWire } from "./patch-fork-wire.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
 const target = process.argv[2] ?? join(here, "vendor", "billion-context", "dist", "index.js");
@@ -1585,6 +1586,13 @@ editFunction("conflict adaptation classification", "formatConflictSection", body
   return editInside("conflict adaptation advice", body, "let advice;if(meaningful.length===0){",
     'let advice;if(adaptationOnly){advice="The events above are model/provider switches or cross-build id re-mints that bili already adopted: the fold snapshot, refs and tool pairs were preserved and no history was rewritten. There is no second compressor to hunt for; no action needed."}else if(meaningful.length===0){');
 });
+
+// B33. A deferred full-resend history is unread, not opaque. Keep the raw
+// comparability proof and its version identical in the proxy and native bundle.
+const forkWire = patchForkWire(text);
+text = forkWire.text;
+changed ||= forkWire.changed;
+console.log("fork wire comparability: " + (forkWire.changed ? "patched" : "already patched"));
 
 if (changed) {
   // The harness loads this build as a module, and a script-mode check is not the

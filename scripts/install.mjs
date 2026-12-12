@@ -206,6 +206,7 @@ const pendingBuild = existsSync(repoBuild)
     : null;
 const candidateBuild = pendingBuild ?? (existsSync(installedBuild) ? installedBuild : null);
 let stagedBuild = null;
+let stagedAgent;
 let patchedBiliAgent;
 let patchedCompactionGate;
 if (!dryRun && candidateBuild) {
@@ -222,7 +223,7 @@ if (!dryRun && candidateBuild) {
   });
   patchedBiliAgent = patchBiliAgentBundle(readFileSync(join(target, "dist/agent/dsh-native.js"), "utf8"));
   patchedCompactionGate = patchBiliCompactionGate(readFileSync(join(target, "dist/agent/dsh-compaction-gate.js"), "utf8"));
-  const stagedAgent = join(stage, "dsh-native.mjs");
+  stagedAgent = join(stage, "dsh-native.mjs");
   writeFileSync(stagedAgent, patchedBiliAgent.text);
   execFileSync(process.execPath, ["--check", stagedAgent], { stdio: ["ignore", "ignore", "inherit"], timeout: 10000 });
   assertAgentUpstreamUx(stagedAgent);
@@ -236,6 +237,10 @@ if (!dryRun && !argv.includes("--skip-smoke") && smokeTarget) {
   say("smoke-testing " + smokeTarget + " (" + process.version + ")");
   try {
     execFileSync(process.execPath, [join(here, "check-views.mjs"), smokeTarget], {
+      stdio: "inherit", timeout: 30000,
+      env: { ...process.env, ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
+    });
+    execFileSync(process.execPath, [join(here, "check-fork-wire.mjs"), smokeTarget, stagedAgent], {
       stdio: "inherit", timeout: 30000,
       env: { ...process.env, ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
     });

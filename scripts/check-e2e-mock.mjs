@@ -22,14 +22,16 @@ const arguments_ = process.argv.slice(2);
 let bili = join(repo, "vendor/billion-context");
 let nativeOnly = false;
 let storageOnly = false;
+let forkOnly = false;
 for (let i = 0; i < arguments_.length; i++) {
   if (arguments_[i] === "--bili" && arguments_[i + 1]) bili = resolve(arguments_[++i]);
   else if (arguments_[i] === "--native-only") nativeOnly = true;
   else if (arguments_[i] === "--storage-only") storageOnly = true;
-  else if (arguments_[i] === "--help") { console.log("Usage: node scripts/check-e2e-mock.mjs [--bili <package directory|dist/index.js>] [--native-only|--storage-only]"); process.exit(0); }
+  else if (arguments_[i] === "--fork-only") forkOnly = true;
+  else if (arguments_[i] === "--help") { console.log("Usage: node scripts/check-e2e-mock.mjs [--bili <package directory|dist/index.js>] [--native-only|--storage-only|--fork-only]"); process.exit(0); }
   else throw new Error("unknown argument: " + arguments_[i]);
 }
-assert(!(nativeOnly && storageOnly), "choose at most one E2E subset");
+assert([nativeOnly, storageOnly, forkOnly].filter(Boolean).length <= 1, "choose at most one E2E subset");
 const entry = statSync(bili).isDirectory() ? join(bili, "dist/index.js") : bili;
 const pkg = dirname(dirname(entry));
 const candidate = readFileSync(entry, "utf8");
@@ -106,9 +108,9 @@ async function stopAuxiliary(run) {
   run.child.kill("SIGTERM"); await Promise.race([run.exited, pause(3000)]);
   if (!run.exit) { run.child.kill("SIGKILL"); await run.exited; }
 }
-async function nativeFixture(options) {
-  const input = join(root, "native-ws-input.json"); writeFileSync(input, JSON.stringify(options));
-  const child = spawn(process.execPath, ["--import", pathToFileURL(join(repo, "scripts/fixtures/e2e-mock/loopback-guard.mjs")).href, join(repo, "scripts/fixtures/e2e-mock/native-ws.mjs"), nativeEntry, input], { cwd: root, env: { ...env, NODE_TEST_CONTEXT: "isolated-local-e2e" }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+async function nativeFixture(options, fixture = "native-ws", prefix = "NATIVE_WS_E2E ") {
+  const input = join(root, fixture + "-input.json"); writeFileSync(input, JSON.stringify(options));
+  const child = spawn(process.execPath, ["--import", pathToFileURL(join(repo, "scripts/fixtures/e2e-mock/loopback-guard.mjs")).href, join(repo, "scripts/fixtures/e2e-mock/" + fixture + ".mjs"), nativeEntry, input], { cwd: root, env: { ...env, NODE_TEST_CONTEXT: "isolated-local-e2e" }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   const run = { child, stdout: "", stderr: "", exit: null }; auxiliary.add(run);
   child.stdout.on("data", chunk => { run.stdout = (run.stdout + chunk).slice(-40000); }); child.stderr.on("data", chunk => { run.stderr = (run.stderr + chunk).slice(-40000); });
   run.exited = new Promise(resolve => {
@@ -119,8 +121,8 @@ async function nativeFixture(options) {
   try {
     await Promise.race([run.exited, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("isolated native WS fixture timed out")), 30000); })]);
     assert.equal(run.exit.code, 0, run.stderr + "\n" + run.stdout);
-    const line = run.stdout.split(/\r?\n/).find(line => line.startsWith("NATIVE_WS_E2E ")); assert(line, "native fixture did not return its evidence: " + run.stdout);
-    return JSON.parse(line.slice("NATIVE_WS_E2E ".length));
+    const line = run.stdout.split(/\r?\n/).find(line => line.startsWith(prefix)); assert(line, "native fixture did not return its evidence: " + run.stdout);
+    return JSON.parse(line.slice(prefix.length));
   } finally { clearTimeout(timer); await stopAuxiliary(run); }
 }
 const check = async (name, fn) => { await fn(); checks.push(name); console.log("  OK " + name); };
@@ -867,6 +869,169 @@ async function watermarkIdentityChecks() {
   } finally { await applyConfiguration(baseConfiguration); }
 }
 
+// December 11: the >1 MiB full-resend envelope hid messages from the public
+// fork proof. Exercise both parsing paths and the complete native adoption.
+async function forkWireChecks() {
+  const cid = "session-e2e-fork-wire-parent", child = "session-e2e-fork-wire-child";
+  const summaryA = "FORK_WIRE_SUMMARY_A: earlier tools completed and their original evidence remains retrievable.";
+  const summaryB = "FORK_WIRE_SUMMARY_B: the third completed tool range is summarized independently.";
+  const history = [{ role: "system", content: "Fork wire isolated system" }, { role: "user", content: "FORK_WIRE_START" }];
+  for (let i = 0; i < 4; i++) history.push(
+    { role: "assistant", content: null, reasoning_content: "Reasoning for fork wire tool " + i, tool_calls: [
+      { id: "call_fork_wire_" + i, type: "function", function: { name: "run_code", arguments: JSON.stringify({ code: "return " + i }) } },
+    ] },
+    { role: "tool", tool_call_id: "call_fork_wire_" + i, content: (i < 3 ? "FORK_WIRE_COVERED_" + i + " " : "FORK_WIRE_RETAINED ") + "completed evidence ".repeat(i < 3 ? 24000 : 1000) },
+  );
+  history.push({ role: "user", content: "FORK_WIRE_PARENT_CONTINUE" });
+  const configuration = { ...baseConfiguration, debug: true, rollout: { ...baseConfiguration.rollout, features: {
+    ...baseConfiguration.rollout.features, pluginFullResendWatermark: true, pluginMsgIdIncremental: false,
+  } } };
+  const bodyFor = messages => ({ model: "mock-model", max_tokens: 4096, stream: true, messages,
+    biliMsgIds: messages.slice(1).map((_, index) => "fork-host-" + (index + 1)) });
+  const headersFor = target => ({ ...pluginHeaders(target), "x-bili-plugin": "dsh", "x-bili-plugin-agent": "dsh" });
+  const send = async (target, messages, headers = {}, preparedBody) => {
+    const before = gateway.http.length;
+    const result = await json(active.port, "/bili/" + gateway.origin + "/v1/chat/completions", preparedBody ?? bodyFor(messages), { ...headersFor(target), ...headers });
+    assert.equal(result.status, 200, result.text);
+    const sends = gateway.http.slice(before); assert.equal(sends.length, 1, "fork must not need a second model send or emergency fold");
+    return sends[0];
+  };
+  const verify = (wire, summaries, marker, omitted = [0, 1, 2]) => {
+    for (const summary of summaries) assert.equal(wire.body.messages.filter(m => typeof m.content === "string" && m.content.includes(summary)).length, 1, "inherited summary occurs once");
+    for (const i of omitted) assert(!wire.decoded.includes("FORK_WIRE_COVERED_" + i), "covered original must not reappear on first fork send");
+    assert(wire.decoded.includes(marker));
+    assert(wire.decoded.length < Buffer.byteLength(JSON.stringify(bodyFor(history))) / 4, "fork wire must retain the compressed scale");
+  };
+  const fork = async (parent, target, snap, count = snap.orderedMessages.length) => {
+    const orderedMessages = snap.orderedMessages.slice(0, count);
+    const payload = { protocolVersion: snap.protocolVersion, parentConversationId: parent, childConversationId: target,
+      parentRevision: snap.parentRevision, branchPoint: { messageCount: count, orderHash: createHash("sha256").update(JSON.stringify(orderedMessages)).digest("hex") },
+      orderedMessages, idempotencyKey: "fork-wire-" + target };
+    const result = await json(active.port, "/__bili/plugin/fork", payload); assert.equal(result.status, 201, result.text); return { payload, result };
+  };
+  try {
+    await applyConfiguration(configuration);
+    let snap;
+    await check("B33 large text/reasoning/tool history retains fork proof through fastpath HIT and MISS", async () => {
+      assert(Buffer.byteLength(JSON.stringify(bodyFor(history))) > 1048576);
+      await send(cid, history); snap = await snapshot(cid);
+      const byId = id => snap.orderedMessages.find(m => m.rawId === id)?.ref;
+      for (const [start, end, summary] of [["fork-host-1", "fork-host-5", summaryA], ["fork-host-6", "fork-host-7", summaryB]]) {
+        assert(byId(start) && byId(end), "stable fork fixture refs must be present before folding");
+        const result = await tool(cid, "compress", { content: JSON.stringify([{ startId: byId(start), endId: byId(end), summary }]) });
+        assert.equal(result.status, 200, result.text); assert(result.body.blocksCreated > 0, result.text);
+      }
+      const previousCount = history.length;
+      history.push({ role: "assistant", content: "FOLD_ACK" }, { role: "user", content: "FORK_WIRE_FASTPATH_PROGRESS" });
+      const offset = proxyLog().length;
+      const hit = await send(cid, history, { "x-bili-pf-count": String(previousCount), "x-bili-pf-tail-ids": history.slice(previousCount - 1).map((_, index) => "fork-host-" + (previousCount - 1 + index)).join(",") });
+      assert.match(proxyLog().slice(offset), /fastpath HIT/); verify(hit, [summaryA, summaryB], "FORK_WIRE_RETAINED");
+      snap = await snapshot(cid);
+      const missOffset = proxyLog().length;
+      const miss = await send(cid, history, { "x-bili-pf-count": "1", "x-bili-pf-tail-ids": "deliberately-wrong-id" });
+      assert.match(proxyLog().slice(missOffset), /fastpath (?!HIT)/); verify(miss, [summaryA, summaryB], "FORK_WIRE_RETAINED");
+      snap = await snapshot(cid);
+    });
+    await check("B33 complete native adoption publishes inherited blocks before the first model send", async () => {
+      const childHistory = [...history, { role: "assistant", content: "PARENT_ACK" }, { role: "user", content: "FORK_WIRE_CHILD_FIRST" }];
+      const output = join(root, "native-fork-http-output.json");
+      const evidence = await nativeFixture({ proxyOrigin: "http://127.0.0.1:" + active.port, upstream: gateway.origin + "/v1/chat/completions",
+        parentCid: cid, childCid: child, summary: summaryA, output, body: bodyFor(childHistory) }, "native-fork-http", "NATIVE_FORK_HTTP_E2E ");
+      assert(evidence.inheritedBeforeWire);
+      const first = await send(child, childHistory, {}, JSON.parse(readFileSync(output, "utf8"))); verify(first, [summaryA, summaryB], "FORK_WIRE_CHILD_FIRST");
+      assert(first.decoded.includes("FORK_WIRE_RETAINED"));
+      const toolAt = first.body.messages.findIndex(m => m.tool_call_id === "call_fork_wire_3");
+      assert(toolAt > 0 && first.body.messages[toolAt - 1].tool_calls.some(call => call.id === "call_fork_wire_3"));
+      console.log("  fork wire evidence: full=" + Buffer.byteLength(JSON.stringify(bodyFor(childHistory))) + " B, first=" + first.decoded.length + " B, inherited before wire=true");
+      history.child = childHistory;
+    });
+    await check("B33 child continuation, cold restart and grandchild retain inherited compression", async () => {
+      const continuation = [...history.child, { role: "assistant", content: "CHILD_ACK" }, { role: "user", content: "FORK_WIRE_CHILD_NEXT" }];
+      verify(await send(child, continuation), [summaryA, summaryB], "FORK_WIRE_CHILD_NEXT");
+      await stopProxy(active, true); await startProxy();
+      verify(await send(child, continuation), [summaryA, summaryB], "FORK_WIRE_CHILD_NEXT");
+      const childSnap = await snapshot(child), grandchild = "session-e2e-fork-wire-grandchild";
+      await fork(child, grandchild, childSnap);
+      verify(await send(grandchild, [...continuation, { role: "assistant", content: "GRANDCHILD_ACK" }, { role: "user", content: "FORK_WIRE_GRANDCHILD" }]), [summaryA, summaryB], "FORK_WIRE_GRANDCHILD");
+      assert((await detail(cid)).blockDetails.some(b => b.active && b.summary === summaryA), "children do not mutate parent blocks");
+    });
+    await check("B33 old same-hash false proof refreshes after cold restart without clearing blocks", async () => {
+      await stopProxy(active, true);
+      database(sessions, db => {
+        const row = db.prepare("SELECT metadata_json FROM sessions WHERE session_id = ?").get(cid);
+        const metadata = JSON.parse(row.metadata_json); assert(metadata.publicSnapshotWireHash);
+        metadata.publicSnapshotTextComparable = false; delete metadata.publicSnapshotComparabilityVersion;
+        db.prepare("UPDATE sessions SET metadata_json = ? WHERE session_id = ?").run(JSON.stringify(metadata), cid);
+      }, false);
+      await startProxy();
+      const before = await json(active.port, "/__bili/plugin/snapshot?conversationId=" + cid); assert.equal(before.status, 409, before.text);
+      await send(cid, history, { "x-bili-pf-count": String(history.length), "x-bili-pf-tail-ids": "fork-host-" + (history.length - 1) });
+      snap = await snapshot(cid);
+      const recovered = "session-e2e-fork-wire-migrated"; await fork(cid, recovered, snap);
+      verify(await send(recovered, [...history, { role: "assistant", content: "MIGRATED_ACK" }, { role: "user", content: "FORK_WIRE_MIGRATED" }]), [summaryA, summaryB], "FORK_WIRE_MIGRATED");
+      await stopProxy(active, true);
+      const metadata = database(sessions, db => JSON.parse(db.prepare("SELECT metadata_json FROM sessions WHERE session_id = ?").get(cid).metadata_json));
+      assert.equal(metadata.publicSnapshotTextComparable, true); assert.equal(metadata.publicSnapshotComparabilityVersion, 1);
+      await startProxy();
+    });
+    await check("B33 middle fork inherits only complete earlier blocks and retains its actual tail", async () => {
+      snap = await snapshot(cid);
+      const count = snap.orderedMessages.findIndex(m => m.rawId === "fork-host-5") + 1; assert(count > 0);
+      const middle = "session-e2e-fork-wire-middle"; await fork(cid, middle, snap, count);
+      const wire = await send(middle, [...history.slice(0, 6), { role: "assistant", content: "MIDDLE_ACK" }, { role: "user", content: "FORK_WIRE_MIDDLE" }]);
+      verify(wire, [summaryA], "FORK_WIRE_MIDDLE", [0, 1]); assert(!wire.decoded.includes(summaryB)); assert(!wire.decoded.includes("FORK_WIRE_RETAINED"));
+    });
+    await check("B33 a fork cutting through a block expands only that inherited fragment", async () => {
+      snap = await snapshot(cid);
+      const count = snap.orderedMessages.findIndex(m => m.rawId === "fork-host-3") + 1; assert(count > 0);
+      const crossing = "session-e2e-fork-wire-crossing", { result } = await fork(cid, crossing, snap, count);
+      assert.equal(result.body.status, "expanded"); assert(result.body.expandedBlocks.length > 0);
+      const wire = await send(crossing, [...history.slice(0, 4), { role: "assistant", content: "CROSSING_ACK" }, { role: "user", content: "FORK_WIRE_CROSSING" }]);
+      assert(wire.decoded.includes("FORK_WIRE_COVERED_0"), "a partial block cannot pretend its later summary belongs to the fork");
+      assert(!wire.decoded.includes("FORK_WIRE_COVERED_1")); assert(!wire.decoded.includes("FORK_WIRE_COVERED_2"));
+      assert(!wire.decoded.includes(summaryA)); assert(!wire.decoded.includes(summaryB));
+      assert(wire.decoded.length < Buffer.byteLength(JSON.stringify(bodyFor(history))) / 2, "later parent history never joins the partial fork");
+    });
+    await check("B33 real late/early images and unknown content are refused on the deferred path", async () => {
+      for (const [name, attachment, early] of [
+        ["late-image", { type: "image_url", image_url: { url: imageUrl([80, 120, 160]) } }, false],
+        ["early-image", { type: "image_url", image_url: { url: imageUrl([80, 120, 160]) } }, true],
+        ["unknown-part", { type: "unrecognized-part", value: "opaque" }, false],
+      ]) {
+        const target = "session-e2e-fork-wire-" + name;
+        const text = { role: "user", content: "FORK_WIRE_OPAQUE_TEXT ".repeat(56000) };
+        const attached = { role: "user", content: [{ type: "text", text: "attachment" }, attachment] };
+        const messages = [{ role: "system", content: "Opaque fixture system" }, ...(early ? [attached, text] : [text, attached])];
+        await send(target, messages);
+        const offset = proxyLog().length;
+        messages.push({ role: "assistant", content: "OPAQUE_ACK" }, { role: "user", content: "OPAQUE_NEXT" });
+        await send(target, messages, { "x-bili-pf-count": "3", "x-bili-pf-tail-ids": "fork-host-2,fork-host-3,fork-host-4" });
+        assert.match(proxyLog().slice(offset), /fastpath/);
+        const refused = await json(active.port, "/__bili/plugin/snapshot?conversationId=" + target);
+        assert.equal(refused.status, 409, refused.text); assert.equal(refused.body.code, "SNAPSHOT_UNAVAILABLE");
+        assert.match(refused.body.error, /multimodal or opaque/);
+        await stopProxy(active, true);
+        const metadata = database(sessions, db => JSON.parse(db.prepare("SELECT metadata_json FROM sessions WHERE session_id = ?").get(target).metadata_json));
+        assert.equal(metadata.publicSnapshotTextComparable, false); assert.equal(metadata.publicSnapshotComparabilityVersion, 1);
+        await startProxy();
+        const cold = await json(active.port, "/__bili/plugin/snapshot?conversationId=" + target);
+        assert.equal(cold.status, 409, "cold reload cannot launder an unsupported attachment into a text proof");
+      }
+    });
+    await check("B33 stale revision, edited prefix and conflicting fork publication remain refused", async () => {
+      snap = await snapshot(cid);
+      const target = "session-e2e-fork-wire-conflict", { payload } = await fork(cid, target, snap);
+      const conflicting = await json(active.port, "/__bili/plugin/fork", { ...payload, idempotencyKey: "changed" }); assert.equal(conflicting.status, 409);
+      const stale = await json(active.port, "/__bili/plugin/fork", { ...payload, childConversationId: target + "-stale", parentRevision: "0".repeat(64) }); assert.equal(stale.status, 409); assert.equal(stale.body.code, "PARENT_REVISION_CONFLICT");
+      const orderedMessages = payload.orderedMessages.map((m, i) => i ? m : { ...m, identityHash: "0".repeat(64) });
+      const edited = await json(active.port, "/__bili/plugin/fork", { ...payload, childConversationId: target + "-edited", orderedMessages,
+        branchPoint: { messageCount: orderedMessages.length, orderHash: createHash("sha256").update(JSON.stringify(orderedMessages)).digest("hex") } });
+      assert.equal(edited.status, 409); assert.equal(edited.body.code, "BRANCH_POINT_CONFLICT");
+      assert((await detail(cid)).blockDetails.some(b => b.active && b.summary === summaryA));
+    });
+  } finally { await applyConfiguration(baseConfiguration); }
+}
+
 try {
   gateway = await startGateway(); env.BILI_ANNOUNCEMENTS_URL = gateway.origin + "/announcements";
   baseConfiguration = { upstream: gateway.origin, upstreamProxyMode: "direct", autoUpdate: false, advisoryCheck: false, releaseNotesCheck: false, remoteAnnouncementsUrl: gateway.origin + "/announcements", mitm: { enabled: false }, modelContextLimit: 1000000,
@@ -880,7 +1045,10 @@ try {
     await check(nativeCheckName, nativeWsChecks);
   } else if (storageOnly) {
     assert(hasKvMigration, "--storage-only requires both real unified KV carrier implementations"); await storageChecks();
+  } else if (forkOnly) {
+    await forkWireChecks();
   } else {
+  await forkWireChecks();
   await check("block lifecycle tools default off and egress transforms start absent or empty", async () => {
     const names = await manifestToolNames(); for (const name of lifecycleTools) assert(!names.includes(name), "default manifest must not advertise " + name);
     const config = await json(active.port, "/__bili/config"); assert.equal(config.status, 200, config.text); const file = JSON.parse(config.body.raw);

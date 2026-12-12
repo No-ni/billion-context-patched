@@ -9,6 +9,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { uniqueBlockSpan } from "./patch-bili-client.mjs";
+import { patchForkWire } from "./patch-fork-wire.mjs";
 
 export const NATIVE_WS_HEADERS_MARKERS = [
   "// <bili-native-ws-headers begin>",
@@ -77,6 +78,9 @@ export function patchBiliAgentBundle(source) {
     }
     source += "\n" + configReaderFor(configReaderAlias(source)) + "\n";
   }
+  const forkWire = patchForkWire(source);
+  source = forkWire.text;
+  const forkStep = "fork wire comparability: " + (forkWire.changed ? "patched" : "already patched");
   const span = helperSpan(source);
   const block = source.includes("\r\n") ? replacement.replaceAll("\n", "\r\n") : replacement;
   const [begin, end] = NATIVE_WS_HEADERS_MARKERS;
@@ -87,13 +91,13 @@ export function patchBiliAgentBundle(source) {
     if (from >= span.start || to <= span.end || source.slice(from, to) !== block) {
       throw new Error("native WS headers: changed or reordered patched block — re-derive the patch");
     }
-    return { text: source, steps: [configStep, "native WS headers: already patched"] };
+    return { text: source, steps: [configStep, forkStep, "native WS headers: already patched"] };
   }
   if (span.block !== original) throw new Error("native WS headers: upstream helper changed — re-derive the patch");
   const newline = source.includes("\r\n") ? "\r\n" : "\n";
   const text = source.slice(0, span.start) + block + newline + source.slice(span.end);
   helperSpan(text);
-  return { text, steps: [configStep, "native WS headers: authoritative stamps replace host case variants"] };
+  return { text, steps: [configStep, forkStep, "native WS headers: authoritative stamps replace host case variants"] };
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
