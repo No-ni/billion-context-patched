@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import yaml from "../vendor/yaml/dist/index.js";
 import { installForkLineage } from "../lib/fork-lineage.js";
 import { guardEntry, profileRootOf } from "../lib/merge.js";
@@ -16,6 +17,53 @@ import { hasPublishedUpdate } from "../lib/version.js";
 import { assertUpstreamUx } from "./check-upstream-ux.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
+
+// Exercise the actual split linker with both host path conventions. Existing
+// imports must be extended, not duplicated, when a helper gains a new consumer.
+{
+  const source = readFileSync(join(repo, "scripts/patch-bili-build.mjs"), "utf8");
+  const helper = source.match(/^const splitChunkModule = .*;$/m)?.[0];
+  assert.ok(helper, "the split chunk path helper must exist");
+  assert.equal(source.split("splitChunkModule(splitFiles[").length - 1, 2,
+    "fork timestamps and fold trace must both use the normalized specifier");
+  const start = source.indexOf("const linkSplitHelpers = () => {");
+  const end = source.indexOf("\n// B31.", start);
+  assert.ok(start >= 0 && end > start, "the split linker boundaries must exist");
+  const linker = source.slice(start, end);
+  const boundary = "\n/* test split */\n";
+  const shared = [
+    "/* trace owner */", "/* archive owner */", "var METADATA_ORDER=[];",
+    "function __biliSendEncStats(){}", "function __biliRestoreHostOffloads(){}",
+    "function sanitizeSessionTag(){}", "function __biliTraceToken(){}",
+    "const __biliFoldTraceContext={};", "function __biliPlaintextHeaders(){}",
+    "export{__biliFoldTraceContext,__biliTraceToken};",
+  ].join("\n");
+  const consumer = 'import{__biliFoldTraceContext,__biliTraceToken}from"./bili-shared.js";\n__biliPlaintextHeaders();';
+  const link = (files, definition = helper) => runInNewContext(definition + "\n" + linker +
+    "\nlinkSplitHelpers(); const first=text; linkSplitHelpers(); ({first, second:text});", {
+    splitMode: true, splitBoundary: boundary, splitFiles: files,
+    text: [shared, consumer].join(boundary), changed: false,
+    archiveStart: "/* archive owner */", traceStart: "/* trace owner */",
+    splitArchiveBridge: "/* unused archive bridge */",
+    traceBlock: "function __biliTraceToken(){}", archiveBlock: "",
+  });
+  const paths = [
+    ["/tmp/dist/chunks/bili-shared.js", "/tmp/dist/chunks/bili-consumer.js"],
+    [String.raw`C:\build\dist\chunks\bili-shared.js`, String.raw`C:\build\dist\chunks\bili-consumer.js`],
+  ];
+  for (const files of paths) {
+    const result = link(files);
+    assert.equal(result.first, result.second, "split helper wiring must be byte-idempotent");
+    const linkedConsumer = result.first.split(boundary)[1];
+    assert.equal((linkedConsumer.match(/import\{/g) ?? []).length, 1, "reuse the existing chunk import");
+    assert.ok(linkedConsumer.includes('import{__biliPlaintextHeaders,__biliFoldTraceContext,__biliTraceToken}from"./bili-shared.js";'));
+    assert.equal(result.first, link(paths[0]).first, "POSIX and Windows paths must produce identical modules");
+  }
+  const regressed = link(paths[1], 'const splitChunkModule = file => "./" + file.split("/").at(-1);');
+  assert.equal((regressed.first.split(boundary)[1].match(/import\{/g) ?? []).length, 2,
+    "the Windows fixture must expose the old duplicate-import regression");
+  console.log("  OK split linker: POSIX/Windows paths, existing imports, byte-idempotence and old regression");
+}
 // Vendor manifests are not dependency-install roots for npm/Git installs.
 // Carry the ledger schema runtime for both manager and CLI installations.
 assert.equal(JSON.parse(readFileSync(join(repo, "vendor/zod/package.json"), "utf8")).version, "4.4.3");

@@ -164,7 +164,7 @@ const CONTEXT_WEBVIEW_HELPER = String.raw`function ContextWebview({ url, workspa
       if (current !== void 0) void Promise.resolve(browser.release(current.lease)).catch(() => {});
     };
     const fail = () => {
-      if (disposed || loaded || failed) return;
+      if (disposed || failed) return;
       failed = true;
       clearTimeout(timeout);
       guest?.remove();
@@ -173,10 +173,10 @@ const CONTEXT_WEBVIEW_HELPER = String.raw`function ContextWebview({ url, workspa
       setPhase("unavailable");
     };
     void Promise.resolve().then(() => browser.acquire(workspaceKey)).then((next) => {
-      if (disposed) { void Promise.resolve(browser.release(next.lease)).catch(() => {}); return; }
       if (next === null || typeof next !== "object" || typeof next.lease !== "string" || typeof next.partition !== "string") {
         throw new Error("The desktop browser did not return a valid guest lease");
       }
+      if (disposed || failed) { void Promise.resolve(browser.release(next.lease)).catch(() => {}); return; }
       reservation = next;
       const doc = globalThis.document;
       if (host === null || doc === void 0 || typeof doc.createElement !== "function") throw new Error("The context view is not mounted");
@@ -192,12 +192,12 @@ const CONTEXT_WEBVIEW_HELPER = String.raw`function ContextWebview({ url, workspa
       // Electron stretches its internal frame via :host { display: flex }. Block leaves it 150px tall.
       Object.assign(element.style, { display: "flex", flex: "1 1 auto", width: "100%", height: "100%", minWidth: 0, minHeight: 0, border: "0", background: "transparent" });
       if (typeof browser.onOpenRequested === "function") {
-        const off = browser.onOpenRequested(next.lease, (target) => { if (!disposed && typeof target === "string") openExternal(target); });
+        const off = browser.onOpenRequested(next.lease, (target) => { if (!disposed && !failed && typeof target === "string") openExternal(target); });
         if (typeof off === "function") unsubscribe = off;
       }
       element.addEventListener("dom-ready", () => {
-        if (disposed) return;
-        void Promise.resolve(element.loadURL(url)).catch(fail);
+        if (disposed || failed || guest !== element) return;
+        void Promise.resolve().then(() => { if (!disposed && !failed && guest === element) return element.loadURL(url); }).catch(fail);
       }, { once: true });
       const markLoaded = () => {
         if (disposed || guest !== element) return;
@@ -235,6 +235,14 @@ const CONTEXT_WEBVIEW_HELPER = String.raw`function ContextWebview({ url, workspa
       (0, import_react.createElement)("p", { style: { margin: "0 0 12px", opacity: 0.7, lineHeight: 1.6 } }, unavailableText), fallback) : null);
 }
 `;
+
+const LEGACY_CONTEXT_WEBVIEW_HELPER = CONTEXT_WEBVIEW_HELPER
+  .replace('if (disposed || failed) return;', 'if (disposed || loaded || failed) return;')
+  .replace('      if (disposed || failed) { void Promise.resolve(browser.release(next.lease)).catch(() => {}); return; }\n', '')
+  .replace('      if (next === null', '      if (disposed) { void Promise.resolve(browser.release(next.lease)).catch(() => {}); return; }\n      if (next === null')
+  .replace('if (!disposed && !failed && typeof target', 'if (!disposed && typeof target')
+  .replace('        if (disposed || failed || guest !== element) return;\n        void Promise.resolve().then(() => { if (!disposed && !failed && guest === element) return element.loadURL(url); }).catch(fail);',
+    '        if (disposed) return;\n        void Promise.resolve(element.loadURL(url)).catch(fail);');
 
 const SETTINGS_WEBVIEW_WORKSPACE = 'workspaceKey: titled ? "bili-context-patch:settings" : "bili-context-patch:bundle-config"';
 const SETTINGS_WEBVIEW_ROUTE = 'src: `${origin}/__bili/?embed=1&lang=${lang}${theme ? `&theme=${theme}` : ""}#/${page}`,';
@@ -406,6 +414,11 @@ export const patchBiliClientBundle = (source) => {
   assertSyntax(source);
   let text = source;
   const steps = [];
+
+  if (count(text, LEGACY_CONTEXT_WEBVIEW_HELPER) === 1) {
+    text = text.replace(LEGACY_CONTEXT_WEBVIEW_HELPER, CONTEXT_WEBVIEW_HELPER);
+    steps.push("native context: migrate failed and late browser lease cleanup");
+  }
 
   if (!text.includes("function renderContextView(raw, t, lang)")) {
     const contextAnchor = "function renderRemoteBlock(t, origin, errorReadout) {";

@@ -71,7 +71,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 | W5 | `lib/fork-lineage.js` | `check-wrapper.mjs` 并发/恢复、`check-runtime.mjs` 实际服务代理；真实 fork 需 DSH |
 | W6 | `lib/index.js`、`lib/version.js` 与 installer 的 patchBuild | `check-wrapper.mjs` 版本判断与幂等；实际更新接口需集成验证 |
 | W7 | 与 B17 同一实现，不另建配置接口 | `check-image-card.mjs`；真实浏览器保存与重载需人工 |
-| W8 | `scripts/patch-bili-client.mjs` 保留官方会话详情路由，并以 DSH `dshDesktop.browser` lease 创建受宿主批准的隔离 webview；显式铺满会话视口宽高，生成客户端由 installer 合并，vendor 上游输入保持干净 | `check-upstream-ux.mjs` 检查真实合并客户端的会话路由与 ID、每会话隔离 partition、lease 申请/释放、标记和 inert bootstrap、宿主测量高度、挂载点及 webview 的 flex 布局（内部页面高度伸展）、外链、导航失败/无 bridge 时摘要回退、等待/空数据/旧代理状态、轮询清理、无普通 iframe 与幂等/残缺拒绝；真实 DSH 视觉布局与目标服务在 webview 分区的加载需人工 |
+| W8 | `scripts/patch-bili-client.mjs` 保留官方会话详情路由，并以 DSH `dshDesktop.browser` lease 创建受宿主批准的隔离 webview；显式铺满会话视口宽高，生成客户端由 installer 合并，vendor 上游输入保持干净 | `check-upstream-ux.mjs` 检查真实合并客户端的会话路由与 ID、每会话隔离 partition、lease 申请/释放、标记和 inert bootstrap、宿主测量高度、挂载点及 webview 的 flex 布局（内部页面高度伸展）、外链、导航失败/无 bridge 时摘要回退、等待/空数据/旧代理状态、轮询清理、申请超时/卸载后迟到 lease 和事件、ready 后主框架导航失败的单次释放、精确旧 helper 迁移、无普通 iframe 与幂等/残缺拒绝；真实 DSH 视觉布局与目标服务在 webview 分区的加载需人工 |
 | W9 | `scripts/patch-bili-client.mjs` 保留手动说明并按精确上游验证名单显示可关闭提示；`scripts/patch-bili-agent.mjs` 在代理侧只读识别 DSH 内核版本，不加安装限制 | `check-upstream-ux.mjs` 验证版本查找、精确名单、未知/未测提醒、按版本记住确认、刷新重查、非阻断 UI 和链接；真机确认读到的 DSH 版本及提示视觉 |
 | W10 | `scripts/patch-bili-client.mjs` 将共享 `settings.section` / `plugins.bundle.config` 的官方 loopback UI 从普通 iframe 改为复用 `ContextWebview`；两个 slot 使用不同 lease workspace key，保留官方页面路由、导航、标题差异及外部回退入口；vendor 上游文件不改 | `check-upstream-ux.mjs` 对生成客户端实际渲染两种 panel、检查 route/config 切换/导航/外部入口/失败提示/独立 key，并全局拒绝普通 iframe；缺失 key 的部分补丁必须失败；lease 生命周期由同检查覆盖。实际 DSH 两页重新打开与视觉显示需人工 |
 
@@ -85,7 +85,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 | I4 | `lib/defaults.js`、`lib/profile.js` 与 installer | wrapper 检查纯规则/CLI，runtime 检查实际 SettingsForms；真实 br 回执需网关 |
 | I5 | `scripts/restart.mjs` 与每个检查的资源清理 | `check-restart.mjs` 动态端口与实例替换；备用启动、看护和实际停机需真机 |
 
-0.1.219 的读取与运行时导入由 `scripts/read-bili-build.mjs` 区分：文本读取包含完整 chunks，实际导入复制完整模块树；不能将拼接文本当作单文件 ESM 运行时。代理补丁器在所有 helper 插入后统一接线编码回执、图片还原/上传重试、fork 时钟、trace/归档与 reasoning 元数据，全部文件语法检查通过后再写回。首次干净构建、重复补丁字节一致与检查调整的等价依据见 [0.1.219 基线审计](audits/2026-12-12-upstream-0.1.219.md)。
+0.1.219 的读取与运行时导入由 `scripts/read-bili-build.mjs` 区分：文本读取包含完整 chunks，实际导入复制完整模块树；不能将拼接文本当作单文件 ESM 运行时。代理补丁器在所有 helper 插入后统一接线编码回执、图片还原/上传重试、fork 时钟、trace/归档与 reasoning 元数据，全部文件语法检查通过后再写回。跨 chunk 的 fork timestamp 与 fold-trace 接线统一规范化 host 路径分隔符；`check-wrapper.mjs` 直接执行实际接线函数，验证 POSIX/Windows 产物一致、复用已有 import、字节幂等及旧 Windows 重复 import 负向对照。首次干净构建、重复补丁字节一致与检查调整的等价依据见 [0.1.219 基线审计](audits/2026-12-12-upstream-0.1.219.md)。
 
 自动检查从最终构建提取函数或加载实际代码，存储、模型、路由等仍有替身。补丁标记和检查通过不能证明真实 DSH 的所有边界已覆盖。加速器保留按渠道使用 HTTP/2；没有全局禁用 HTTP/2 的定制要求。机器上的标记、代理、窗口、日志、配置和历史命中率不作为项目默认值。
 

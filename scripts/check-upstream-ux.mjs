@@ -846,6 +846,81 @@ export const assertClientUpstreamUx = async (clientPath) => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(failCalls.released, ["lease-fail"], "failure followed by unmount must not release a lease twice");
 
+  // Late asynchronous events cannot revive a failed or unmounted guest.
+  const makeLeaseRace = () => {
+    const events = new Map();
+    const calls = { released: [], phases: [], loaded: [], created: 0, removed: 0 };
+    let resolveLease;
+    let timeout;
+    let cleanup;
+    const lease = new Promise(resolve => { resolveLease = resolve; });
+    const url = "http://127.0.0.1/__bili/#/config";
+    const guest = {
+      style: {}, setAttribute() {}, addEventListener(name, callback) { events.set(name, callback); },
+      loadURL(target) { calls.loaded.push(target); return Promise.resolve(); },
+      getURL: () => url, remove() { calls.removed++; },
+    };
+    const component = runInNewContext(webviewSource + "\nContextWebview;", {
+      dshDesktop: { protocolVersion: 1, browser: {
+        acquire: () => lease, release: async value => calls.released.push(value),
+        onOpenRequested: () => () => { calls.unsubscribed = true; },
+      } }, URL,
+      document: { createElement() { calls.created++; return guest; } },
+      import_react: { createElement: reactNode, useRef: () => ({ current: { replaceChildren() {} } }),
+        useState: initial => [initial, value => calls.phases.push(value)], useEffect: effect => { cleanup = effect(); } },
+      setTimeout: callback => { timeout = callback; return 1; }, clearTimeout() {},
+    });
+    component({ url, workspaceKey: "bili-context-patch:settings", fallback: null, loadingText: "loading", unavailableText: "unavailable" });
+    return { calls, events, resolve: () => resolveLease({ lease: "lease-race", partition: "persist:race" }),
+      timeout: () => timeout(), cleanup: () => cleanup() };
+  };
+  const settleLease = () => new Promise(resolve => setTimeout(resolve, 0));
+  for (const action of ["timeout", "cleanup"]) {
+    const race = makeLeaseRace();
+    race[action]();
+    race.resolve();
+    await settleLease();
+    assert.equal(race.calls.created, 0, "a lease arriving after " + action + " must never mount");
+    assert.deepEqual(race.calls.released, ["lease-race"], "release a late lease immediately");
+    race.cleanup();
+    assert.deepEqual(race.calls.released, ["lease-race"], "late cleanup must not double-release");
+  }
+  for (const action of ["timeout", "cleanup", "navigation-failure"]) {
+    const race = makeLeaseRace();
+    race.resolve();
+    await settleLease();
+    if (action === "navigation-failure") {
+      race.events.get("did-finish-load")();
+      assert.deepEqual(race.calls.phases, ["ready"]);
+      race.events.get("did-fail-load")({ isMainFrame: false, errorCode: -2 });
+      race.events.get("did-fail-load")({ isMainFrame: true, errorCode: -3 });
+      assert.deepEqual(race.calls.released, [], "ignore subframe and aborted navigation failures");
+      race.events.get("did-fail-load")({ isMainFrame: true, errorCode: -2 });
+    } else race[action]();
+    race.events.get("dom-ready")();
+    race.events.get("did-finish-load")();
+    await settleLease();
+    assert.deepEqual(race.calls.loaded, [], "late dom-ready cannot navigate a removed guest");
+    assert.equal(race.calls.removed, 1);
+    assert.deepEqual(race.calls.released, ["lease-race"]);
+    assert.equal(race.calls.unsubscribed, true);
+    assert.equal(race.calls.phases.at(-1), action === "cleanup" ? undefined : "unavailable");
+    race.cleanup();
+    assert.deepEqual(race.calls.released, ["lease-race"], "failure followed by unmount releases once");
+  }
+  console.log("  OK webview lease races: late acquisition/events, post-ready failure and single release");
+
+  const oldWebview = webviewSource
+    .replace('if (disposed || failed) return;', 'if (disposed || loaded || failed) return;')
+    .replace('      if (disposed || failed) { void Promise.resolve(browser.release(next.lease)).catch(() => {}); return; }\n', '')
+    .replace('      if (next === null', '      if (disposed) { void Promise.resolve(browser.release(next.lease)).catch(() => {}); return; }\n      if (next === null')
+    .replace('if (!disposed && !failed && typeof target', 'if (!disposed && typeof target')
+    .replace('        if (disposed || failed || guest !== element) return;\n        void Promise.resolve().then(() => { if (!disposed && !failed && guest === element) return element.loadURL(url); }).catch(fail);',
+      '        if (disposed) return;\n        void Promise.resolve(element.loadURL(url)).catch(fail);');
+  assert.notEqual(oldWebview, webviewSource, "the legacy lease fixture must mutate the candidate");
+  assert.equal(patchBiliClientBundle(text.replace(webviewSource, oldWebview)).text, text, "migrate the exact old helper to the current byte-idempotent client");
+  assert.throws(() => patchBiliClientBundle(text.replace('if (disposed || failed) return;', 'if (disposed) return;')), /partial patch detected/);
+
   const parseStatus = runInNewContext(functionSource(text, "parseCtxStatus") + "\nparseCtxStatus;", {});
   const view = { sentTotal: 1234, growth: 25, limit: 8192, categories: [{ key: "text", tokens: 900, pct: 73 }], anchor: { tokens: 1100, kind: "usage" }, folds: [], switches: [] };
   const parsedCurrent = parseStatus({ ok: true, panel: "ready", contextView: view });

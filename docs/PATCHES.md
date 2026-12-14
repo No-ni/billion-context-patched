@@ -1161,3 +1161,15 @@ OpenAI 插件道在全量解析时按顺序对照统一记录中的上轮核心�
 **相邻遗漏审计**：检查合并客户端全部 iframe 创建点，W8 会话详情页与 W10 两个设置入口均使用获批 lease；未发现其它 bili loopback UI iframe。共享 panel 的两个注册 slot 由生成客户端运行测试实际渲染，并点击 config 页签验证仍导航到官方 `#/config`。检查时还发现先前 `partialGuest` 负向样例的查找字符串已因参数签名扩展而过期，原 `.replace()` 不会改变候选，导致该回归检查没有真正执行；样例现确认输入已被修改，再验证缺失 helper 会被拒绝。这是测试夹具遗漏，不是新的生产代码故障。
 
 **验证与边界**：`node scripts/install.mjs --build`、`node scripts/check-upstream-ux.mjs`、`node scripts/check-all.mjs --offline`、`npm run check:release`、`node scripts/check-maintenance.mjs` 和 `git diff --check` 的最终结果在本审计后续补记。真实 DSH 窗口中两处入口的启动与视觉显示按安装后可观察结果记录；离线假 React 渲染不冒充 Electron UI 验收。安装不重启运行中的 DSH；用户需完整退出并重开后才能确认当前进程加载到新客户端。
+
+## 54. 2026-12-14：Windows 拆分构建跨 chunk import 重复声明
+
+首次推送 0.9.1 候选后，GitHub Actions 的 Windows / Node 24 在拆分 dist 语法检查失败：`__biliFoldTraceContext` 重复声明。Ubuntu Node 22/24、macOS Node 24 和固定 DSH host 门禁均通过。补丁器用 POSIX `/` 分割 host path，无法识别 Windows `\` 路径对应的已有相对 import，错误地追加同名绑定。
+
+统一用 `splitChunkModule` 规范化两种路径，再生成 esbuild 的相对 chunk specifier；fork timestamp 与 fold-trace 两个接线点均使用此函数。`check-wrapper.mjs` 直接执行真实 `linkSplitHelpers`，验证 POSIX/Windows 生成文本一致、已有 import 扩展而非重复、再次执行字节一致；旧路径逻辑在 Windows 样例确实生成两个 import。候选构建逐文件语法、冒烟与接线回归通过；真实 Windows 结果须由新提交的 GitHub Actions 确认。
+
+## 55. 2026-12-14：WebView 失败后的迟到 lease 与导航事件
+
+发布前独立审查发现共用 `ContextWebview` 在申请超时后只设置 failed，迟到的 lease 仍可挂载；被移除的 guest 的迟到 dom-ready 仍可导航。首次成功加载后，fail 又因 loaded 为 true 忽略后续主框架导航失败，使页面不回退且继续持有 lease。
+
+失败状态现在阻止所有迟到挂载/导航，申请在超时或卸载后完成时立即释放；首次成功不再禁止后续失败清理。subframe 和 `ERR_ABORTED` 仍不误触发回退。精确的旧 helper 支持整体迁移，未知残缺版本继续拒绝。`check-upstream-ux.mjs` 直接执行生成客户端，覆盖超时/卸载前后完成申请、guest 移除后的迟到事件、ready 后主框架失败、忽略子框架/取消事件、订阅清理及仅释放一次，并验证旧 helper 迁移后的字节一致。

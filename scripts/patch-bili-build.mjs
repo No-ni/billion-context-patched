@@ -59,6 +59,10 @@ const splitFiles = splitMode
       .map(name => join(target, "chunks", name))]
   : [];
 const splitBoundary = "\n/* __bili_patch_split_boundary_9c4e7d4b */\n";
+// Esbuild emits POSIX-like relative import specifiers on every platform, while
+// splitFiles uses the host path separator. Normalize before deriving a chunk
+// basename so Windows does not inject duplicate cross-chunk imports.
+const splitChunkModule = file => "./" + file.replaceAll("\\", "/").split("/").at(-1);
 let text = splitMode
   ? splitFiles.map(file => readFileSync(file, "latin1")).join(splitBoundary)
   : readFileSync(target, "latin1");
@@ -369,7 +373,7 @@ if (splitMode) {
     if (!parts[owner].includes(TS_HELPERS + "\n")) throw new Error("fork-ts: helper block changed");
     parts[owner] = parts[owner].replace(TS_HELPERS + "\n", "");
     parts[pipeline] = parts[pipeline].replace("function createStampTimestampsNode(", TS_HELPERS + "\nfunction createStampTimestampsNode(");
-    const module = "./" + splitFiles[pipeline].split("/").at(-1);
+    const module = splitChunkModule(splitFiles[pipeline]);
     const imported = [...parts[owner].matchAll(/import\{([^{}]+)\}from"([^"]+)";/g)].find(hit => hit[2] === module);
     if (!imported || !parts[pipeline].includes("export{")) throw new Error("fork-ts: split bindings changed");
     parts[pipeline] = parts[pipeline].replace("export{", "export{__biliCopyForkTimestamps,");
@@ -1710,7 +1714,7 @@ if (splitMode) {
     if (!exports) throw new Error("fold trace: helper exports missing");
     const missingExports = bindings.filter(name => !exports[1].split(",").includes(name));
     if (missingExports.length) parts[owner] = parts[owner].replace("export{", "export{" + missingExports.join(",") + ",");
-    const module = "./" + splitFiles[owner].split("/").at(-1);
+    const module = splitChunkModule(splitFiles[owner]);
     const imports = [...parts[consumer].matchAll(/import\{([^{}]+)\}from"([^"]+)";/g)].find(hit => hit[2] === module);
     const missingImports = bindings.filter(name => !imports?.[1].split(",").includes(name));
     if (!missingImports.length) return;
