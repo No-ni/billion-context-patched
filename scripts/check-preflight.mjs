@@ -11,7 +11,12 @@ import { createHash } from "node:crypto";
 import { uniqueBlockSpan } from "./patch-bili-client.mjs";
 import { assertResponsesWsLocalErrors } from "./fixtures/ux-ws-local-errors.mjs";
 
-const source = readFileSync(process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url), "latin1");
+import { readBiliBuild } from "./read-bili-build.mjs";
+
+const buildSource = readBiliBuild(process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url));
+// Catch bindings are private locals. Normalize the official build's renamed
+// catch variable for the existing extracted ingress fixtures, not the runtime.
+const source = buildSource.replace(/(?<![\w$])err(?![\w$])/g, "err2");
 const span = (start, end) => {
   const a = source.indexOf(start), b = source.indexOf(end, a + start.length);
   assert(a >= 0 && b > a, "missing build span: " + start);
@@ -41,7 +46,7 @@ const rendering = uniqueBlockSpan(source, "message identity", "function identity
 const preflight = span("function measuredOutbound(", "async function preflightCompressIfNeeded(") +
   span("async function preflightCompressIfNeeded(", "var CONTEXTUAL_USER_FRAGMENT_MARKERS=");
 const compression = uniqueBlockSpan(source, "preflight compressor", "async function preflightCompress(", { expression: true }).block;
-const responses = span("function emitPreflightError(", "var reports=");
+const responses = uniqueBlockSpan(source, "preflight error response", "function emitPreflightError(", { expression: true }).block;
 class Response extends EventEmitter {
   headersSent = false; writableEnded = false; destroyed = false;
   headers = {}; chunks = [];

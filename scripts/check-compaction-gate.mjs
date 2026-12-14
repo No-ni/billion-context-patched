@@ -5,10 +5,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
+import { readBiliBuild } from "./read-bili-build.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const gateFile = join(root, "../vendor/billion-context/dist/agent/dsh-compaction-gate.js");
-const source = readFileSync(gateFile, "utf8");
+const source = readBiliBuild(join(root, "../vendor/billion-context/dist/index.js"), "utf8") + readFileSync(gateFile, "utf8");
 assert.match(source, /function presetRegistryOf\(ctx\)\{try\{/,
   "agentPresets lookup must remain guarded outside inject()",
 );

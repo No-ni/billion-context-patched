@@ -53,16 +53,17 @@ function __biliTraceCoverage(trace, session, block, rows, matchedSeqs) {
   const ids = new Set(block.effectiveMessageIds);
   const exact = new Map();
   const base = new Map();
+  const baseOfId = id => { const value = String(id); const hash = value.indexOf("#"); return hash > 0 ? value.slice(0, hash) : value; };
   for (const row of rows) {
     exact.set(row.msgId, row);
-    base.set(__biliBaseOfId(row.msgId), row);
+    base.set(baseOfId(row.msgId), row);
   }
   const label = __biliTraceLabel(block.blockId);
   const fields = { block: label, start: __biliTraceLabel(block.startRef), end: __biliTraceLabel(block.endRef) };
   trace.emit("coverage", { ...fields, expected: ids.size, matchedRows: matchedSeqs.size, transcriptRows: rows.length });
   for (const id of ids) {
     const exactRow = exact.get(id);
-    const baseRow = base.get(__biliBaseOfId(id));
+    const baseRow = base.get(baseOfId(id));
     trace.emit("coverage-message", {
       block: label, id: trace.hash(id), ref: __biliTraceLabel(session.state?.messageRefs?.byRaw?.[id]),
       match: exactRow ? "exact" : baseRow ? "base" : "missing",

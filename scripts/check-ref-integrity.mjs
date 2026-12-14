@@ -9,7 +9,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
-const source = fs.readFileSync(process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url), "latin1");
+import { importBiliBindings, readBiliBuild } from "./read-bili-build.mjs";
+
+const source = readBiliBuild(process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url));
 const root = fs.mkdtempSync(join(tmpdir(), "bili-ref-integrity-"));
 let cases = 0;
 const ok = label => { cases++; console.log("  OK " + label); };
@@ -25,9 +27,9 @@ const legacy = (id, items, refs, extras = {}) => ({
   lastMessages: items,
 });
 
-const inspect = join(root, "inspect.mjs");
-fs.writeFileSync(inspect, source + "\nexport { UnifiedStore, planIngest, planIngestDelta };\n", "latin1");
-const { UnifiedStore, planIngest, planIngestDelta } = await import(pathToFileURL(inspect).href);
+const { UnifiedStore, planIngest, planIngestDelta } = await importBiliBindings(
+  process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url), root,
+  ["UnifiedStore", "planIngest", "planIngestDelta"]);
 const index = join(root, "refs.db");
 const store = UnifiedStore.open(index, "node:sqlite");
 

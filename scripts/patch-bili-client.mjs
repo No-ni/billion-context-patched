@@ -111,6 +111,181 @@ const replaceProbeLine = (text, index, value) => {
   return text;
 };
 
+
+const NATIVE_CONTEXT_HELPER = String.raw`function renderContextView(raw, t, lang) {
+  const view = raw !== null && typeof raw === "object" ? raw : null;
+  if (view === null) return null;
+  const num = (v) => typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : 0;
+  const fmt = (v) => { const n = num(v); return n >= 1e6 ? (n / 1e6).toFixed(2).replace(/\.?0+$/, "") + "M" : n >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k" : String(Math.round(n)); };
+  const labels = lang === "zh" ? { sent: "发送到模型（压缩后，估算）", anchor: "计费口径", events: "最近变化", empty: "暂无压缩或切换记录", limit: "上下文上限", growth: "本轮增长", fold: "压缩", saved: "累计节省", model: "模型切换", key: "密钥切换", prompt: "提示词切换", restart: "重启" } : { sent: "Sent to model (after compression, estimated)", anchor: "Billing anchor", events: "Recent changes", empty: "No compression or switch events yet", limit: "Context limit", growth: "Growth", fold: "Fold", saved: "Saved total", model: "Model switch", key: "Key switch", prompt: "Prompt switch", restart: "Restart" };
+  const colors = { sysprompt: "#6e7781", tool: "#d29922", text: "#58a6ff", code: "#bc8cff", summaries: "#3fb950", system: "#8b949e" };
+  const catNames = lang === "zh" ? { sysprompt: "系统提示与工具定义", tool: "工具调用与结果", text: "对话文本", code: "代码", summaries: "压缩摘要", system: "历史系统消息" } : { sysprompt: "System prompt & tools", tool: "Tool calls & results", text: "Conversation text", code: "Code", summaries: "Summaries", system: "Historical system messages" };
+  const get = (map, key) => Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+  const categories = Array.isArray(view.categories) ? view.categories.filter((x) => x && typeof x === "object") : [];
+  const folds = Array.isArray(view.folds) ? view.folds : [];
+  const switches = Array.isArray(view.switches) ? view.switches : [];
+  const events = [...folds.map((x) => ({ at: num(x?.at), title: labels.fold, detail: fmt(x?.reclaimed) + " · " + labels.saved + " " + fmt(x?.savedSoFar) })), ...switches.map((x) => ({ at: num(x?.at), title: get(labels, x?.dim) ?? (typeof x?.dim === "string" ? x.dim : ""), detail: (x?.from ?? "—") + " → " + (x?.to ?? "?") + " · " + fmt(x?.attributed) }))].sort((a, b) => b.at - a.at).slice(0, 12);
+  const box = { border: "1px solid rgba(127,127,127,0.3)", borderRadius: 10, padding: "12px 14px", background: "rgba(127,127,127,0.04)" };
+  const eventNodes = events.length ? events.map((e, i) => (0, import_react.createElement)("div", { key: "event-" + i, style: { display: "flex", justifyContent: "space-between", gap: 12, fontSize: 12 } }, (0, import_react.createElement)("span", { style: { opacity: 0.7 } }, new Date(e.at).toLocaleTimeString(lang === "zh" ? "zh-CN" : "en-US", { hour: "2-digit", minute: "2-digit" }) + " · " + e.title), (0, import_react.createElement)("span", { style: { opacity: 0.8 } }, e.detail))) : [(0, import_react.createElement)("span", { key: "empty", style: { opacity: 0.6, fontSize: 12 } }, labels.empty)];
+  return (0, import_react.createElement)("div", { style: { display: "flex", flexDirection: "column", gap: 8, ...box } },
+    (0, import_react.createElement)("div", { style: { display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "baseline" } }, (0, import_react.createElement)("strong", null, fmt(view.sentTotal) + " tokens"), (0, import_react.createElement)("span", { style: { opacity: 0.7, fontSize: 12 } }, labels.sent)),
+    (0, import_react.createElement)("div", { style: { display: "flex", gap: 14, flexWrap: "wrap", fontSize: 12, opacity: 0.8 } }, view.limit > 0 ? (0, import_react.createElement)("span", null, labels.limit + ": " + fmt(view.limit)) : null, (0, import_react.createElement)("span", null, labels.growth + ": " + fmt(view.growth)), view.anchor && typeof view.anchor === "object" ? (0, import_react.createElement)("span", null, labels.anchor + ": " + fmt(view.anchor.tokens) + " (" + (view.anchor.kind ?? "estimate") + ")") : null),
+    (0, import_react.createElement)("div", { style: { display: "flex", height: 9, borderRadius: 5, overflow: "hidden", background: "rgba(127,127,127,0.18)" } }, categories.map((c, i) => (0, import_react.createElement)("div", { key: (c.key ?? i) + "-" + i, title: (get(catNames, c.key) ?? c.key ?? "") + ": " + fmt(c.tokens) + " (" + num(c.pct) + "%)", style: { width: Math.min(100, num(c.pct)) + "%", background: get(colors, c.key) ?? "#8b949e" } }))),
+    ...categories.map((c, i) => (0, import_react.createElement)("div", { key: "cat-" + i, style: { display: "flex", gap: 8, alignItems: "center", fontSize: 13 } }, (0, import_react.createElement)("span", { style: { width: 9, height: 9, borderRadius: 2, background: get(colors, c.key) ?? "#8b949e" } }), (0, import_react.createElement)("span", { style: { flex: 1 } }, get(catNames, c.key) ?? c.key ?? ""), (0, import_react.createElement)("span", { style: { opacity: 0.8 } }, fmt(c.tokens) + " (" + num(c.pct) + "%)"))),
+    (0, import_react.createElement)("strong", { style: { fontSize: 13, marginTop: 4 } }, labels.events), ...eventNodes);
+}
+`;
+
+const CONTEXT_WEBVIEW_HELPER = String.raw`function ContextWebview({ url, workspaceKey, fallback, loadingText, unavailableText }) {
+  const mountRef = (0, import_react.useRef)(null);
+  const [phase, setPhase] = (0, import_react.useState)("loading");
+  (0, import_react.useEffect)(() => {
+    const carrier = globalThis.dshDesktop;
+    const browser = carrier?.protocolVersion === 1 ? carrier.browser : void 0;
+    if (browser === void 0 || typeof browser.acquire !== "function" || typeof browser.release !== "function" ||
+        typeof workspaceKey !== "string" || workspaceKey.length === 0 || workspaceKey.length > 4096) {
+      setPhase("unavailable");
+      return;
+    }
+    let disposed = false;
+    let reservation;
+    let guest;
+    let unsubscribe = () => {};
+    let loaded = false;
+    let failed = false;
+    const host = mountRef.current;
+    const timeout = setTimeout(() => { if (!loaded) fail(); }, 30000);
+    const release = () => {
+      try { unsubscribe(); } catch {}
+      unsubscribe = () => {};
+      const current = reservation;
+      reservation = void 0;
+      if (current !== void 0) void Promise.resolve(browser.release(current.lease)).catch(() => {});
+    };
+    const fail = () => {
+      if (disposed || loaded || failed) return;
+      failed = true;
+      clearTimeout(timeout);
+      guest?.remove();
+      guest = void 0;
+      release();
+      setPhase("unavailable");
+    };
+    void Promise.resolve().then(() => browser.acquire(workspaceKey)).then((next) => {
+      if (disposed) { void Promise.resolve(browser.release(next.lease)).catch(() => {}); return; }
+      if (next === null || typeof next !== "object" || typeof next.lease !== "string" || typeof next.partition !== "string") {
+        throw new Error("The desktop browser did not return a valid guest lease");
+      }
+      reservation = next;
+      const doc = globalThis.document;
+      if (host === null || doc === void 0 || typeof doc.createElement !== "function") throw new Error("The context view is not mounted");
+      const element = doc.createElement("webview");
+      if (element === null || typeof element.loadURL !== "function") throw new Error("The desktop browser guest is unavailable");
+      guest = element;
+      element.setAttribute("data-sidebar-browser-frame", "webview");
+      element.setAttribute("name", next.lease);
+      element.setAttribute("partition", next.partition);
+      element.setAttribute("allowpopups", "");
+      element.setAttribute("src", "about:blank#" + next.lease);
+      element.setAttribute("aria-label", "bili context details");
+      // Electron stretches its internal frame via :host { display: flex }. Block leaves it 150px tall.
+      Object.assign(element.style, { display: "flex", flex: "1 1 auto", width: "100%", height: "100%", minWidth: 0, minHeight: 0, border: "0", background: "transparent" });
+      if (typeof browser.onOpenRequested === "function") {
+        const off = browser.onOpenRequested(next.lease, (target) => { if (!disposed && typeof target === "string") openExternal(target); });
+        if (typeof off === "function") unsubscribe = off;
+      }
+      element.addEventListener("dom-ready", () => {
+        if (disposed) return;
+        void Promise.resolve(element.loadURL(url)).catch(fail);
+      }, { once: true });
+      const markLoaded = () => {
+        if (disposed || guest !== element) return;
+        try {
+          if (typeof element.getURL === "function") {
+            const expected = new URL(url);
+            const actual = new URL(element.getURL());
+            if (actual.origin !== expected.origin || actual.pathname !== expected.pathname || actual.search !== expected.search || actual.hash !== expected.hash) return;
+            loaded = true;
+            clearTimeout(timeout);
+            setPhase("ready");
+          }
+        } catch {}
+      };
+      element.addEventListener("did-finish-load", markLoaded);
+      element.addEventListener("did-navigate", markLoaded);
+      element.addEventListener("did-navigate-in-page", markLoaded);
+      element.addEventListener("did-fail-load", (event) => {
+        if (event?.isMainFrame !== false && event?.errorCode !== -3) fail();
+      });
+      host.replaceChildren(element);
+    }).catch(fail);
+    return () => {
+      disposed = true;
+      clearTimeout(timeout);
+      guest?.remove();
+      guest = void 0;
+      release();
+    };
+  }, [url, workspaceKey]);
+  return (0, import_react.createElement)("div", { style: { display: "flex", flexDirection: "column", flex: "1 1 0%", width: "100%", minWidth: 0, height: "100%", minHeight: 0, overflow: "hidden" } },
+    (0, import_react.createElement)("div", { ref: mountRef, style: { display: phase === "ready" ? "flex" : "none", flex: "1 1 0%", width: "100%", minWidth: 0, minHeight: 0, height: "100%", overflow: "hidden" } }),
+    phase === "loading" ? (0, import_react.createElement)("p", { style: { margin: 0, padding: 16, opacity: 0.7 } }, loadingText) : null,
+    phase === "unavailable" ? (0, import_react.createElement)("div", { style: { padding: 16, overflow: "auto" } },
+      (0, import_react.createElement)("p", { style: { margin: "0 0 12px", opacity: 0.7, lineHeight: 1.6 } }, unavailableText), fallback) : null);
+}
+`;
+
+export const DSH_COMPATIBILITY_NOTICE_MARKERS = [
+  "function normalizeDshRuntimeVersion(value) {",
+  "function dshCompatibilityDismissalKey(version) {",
+  '"ctx_compatibility_notice_unverified":',
+  '"/__bili/plugin/compatibility"',
+  'id: "bili-dsh-compatibility-alert"',
+  't("ctx_compatibility_ack")',
+];
+const DSH_COMPATIBILITY_NOTICE_HELPERS = `const UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS = Object.freeze(["0.2.3-alpha.2", "0.2.3-alpha.4"]);
+const DSH_COMPATIBILITY_POLICY_ID = "billion-context-0.1.219-2026-12-12";
+function normalizeDshRuntimeVersion(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 && /^[0-9A-Za-z.+-]+$/.test(value) ? value : null;
+}
+function isUpstreamVerifiedDshRuntimeVersion(version) {
+  return typeof version === "string" && UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS.includes(version);
+}
+function dshCompatibilityDismissalKey(version) {
+  return "bili-context-patch:dsh-compatibility:" + DSH_COMPATIBILITY_POLICY_ID + ":" + (version ?? "unknown");
+}
+function wasDshCompatibilityDismissed(version) {
+  try { return globalThis.localStorage?.getItem(dshCompatibilityDismissalKey(version)) === "1"; }
+  catch { return false; }
+}
+function dismissDshCompatibility(version) {
+  try { globalThis.localStorage?.setItem(dshCompatibilityDismissalKey(version), "1"); }
+  catch {}
+}`;
+const DSH_COMPATIBILITY_NOTICE_EFFECT = `
+    const [compatibilityVersion, setCompatibilityVersion] = (0, import_react.useState)(void 0);
+    const [compatibilityNoticeDismissed, setCompatibilityNoticeDismissed] = (0, import_react.useState)(false);
+    (0, import_react.useEffect)(() => {
+      if (origin === void 0) { setCompatibilityVersion(void 0); setCompatibilityNoticeDismissed(false); return; }
+      let cancelled = false;
+      const timeout = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(5e3) : void 0;
+      const options = timeout === void 0 ? void 0 : { signal: timeout };
+      void fetch(origin + "/__bili/plugin/compatibility", options).then((res) => {
+        if (res.ok !== true) throw new Error("DSH compatibility lookup failed");
+        return res.json();
+      }).then((raw) => {
+        if (cancelled) return;
+        const version = normalizeDshRuntimeVersion(raw !== null && typeof raw === "object" ? raw.dshRuntimeVersion : null);
+        setCompatibilityVersion(version);
+        setCompatibilityNoticeDismissed(wasDshCompatibilityDismissed(version));
+      }).catch(() => {
+        if (cancelled) return;
+        setCompatibilityVersion(null);
+        setCompatibilityNoticeDismissed(wasDshCompatibilityDismissed(null));
+      });
+      return () => { cancelled = true; };
+    }, [origin, reloadTick]);`;
+
 const OVERLAY_INJECT = [
   "  ctx.slots.inject(",
   '    "shell.overlay",',
@@ -119,10 +294,136 @@ const OVERLAY_INJECT = [
   "",
 ].join("\n");
 
+const patchDshCompatibilityNotice = source => {
+  const markerCounts = DSH_COMPATIBILITY_NOTICE_MARKERS.map(marker => source.split(marker).length - 1);
+  const expectedMarkerCounts = [1, 1, 2, 1, 1, 1];
+  if (markerCounts.every((count, index) => count === expectedMarkerCounts[index])) return { text: source, changed: false };
+  if (markerCounts.some(count => count > 0)) throw new Error("DSH compatibility notice: incomplete or duplicate patch markers");
+
+  let text = source;
+  let localeHits = 0;
+  text = text.replace(/^(\s*)"ctx_compatibility_source": ([^\n]+)$/gm, (line, indent) => {
+    localeHits += 1;
+    const entries = localeHits === 1 ? [
+      ["ctx_compatibility_notice_unverified", "当前 DSH 版本 {version} 尚未列入上游已验证列表（0.2.3-alpha.2、0.2.3-alpha.4）。这表示尚无对应的上游验证记录，不代表一定不兼容；你可以继续使用。"],
+      ["ctx_compatibility_notice_unknown", "暂时无法读取当前 DSH 版本，因此无法确认是否在上游已验证列表中。此提示不影响使用。"],
+      ["ctx_compatibility_ack", "我知道了"],
+    ] : [
+      ["ctx_compatibility_notice_unverified", "DSH {version} is not listed among the upstream-verified versions (0.2.3-alpha.2 and 0.2.3-alpha.4). This means there is no corresponding upstream validation record, not that it is necessarily incompatible. You can continue using the plugin."],
+      ["ctx_compatibility_notice_unknown", "The current DSH version could not be read, so it cannot be checked against the upstream-verified list. This notice does not block use."],
+      ["ctx_compatibility_ack", "I understand"],
+    ];
+    return line + "\n" + entries.map(([key, value]) => indent + JSON.stringify(key) + ": " + JSON.stringify(value) + ",").join("\n");
+  });
+  if (localeHits !== 2) throw new Error("DSH compatibility notice: expected two localized source anchors, found " + localeHits);
+
+  const helperAnchor = "function renderRemoteBlock(t, origin, errorReadout) {";
+  if (text.split(helperAnchor).length - 1 !== 1) throw new Error("DSH compatibility notice: helper insertion anchor changed");
+  text = text.replace(helperAnchor, DSH_COMPATIBILITY_NOTICE_HELPERS + "\n" + helperAnchor);
+
+  const stateAnchor = '    const [compatibilityOpen, setCompatibilityOpen] = (0, import_react.useState)(false);';
+  if (text.split(stateAnchor).length - 1 !== 1) throw new Error("DSH compatibility notice: context state anchor changed");
+  text = text.replace(stateAnchor, stateAnchor + DSH_COMPATIBILITY_NOTICE_EFFECT);
+
+  const alertAnchor = '      (0, import_react.createElement)("div", { id: "bili-dsh-compatibility-note", role: "note"';
+  if (text.split(alertAnchor).length - 1 !== 1) throw new Error("DSH compatibility notice: context alert insertion anchor changed");
+  const alert = `      compatibilityVersion !== void 0 && !isUpstreamVerifiedDshRuntimeVersion(compatibilityVersion) && !compatibilityNoticeDismissed ? (0, import_react.createElement)("div", { id: "bili-dsh-compatibility-alert", role: "status", "aria-live": "polite", style: { display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexShrink: 0, margin: "0 12px 8px", padding: "10px 12px", border: "1px solid rgba(190,139,40,0.62)", borderRadius: 8, background: "rgba(190,139,40,0.12)", fontSize: 13, lineHeight: 1.55 } }, (0, import_react.createElement)("span", { style: { flex: 1, minWidth: 0 } }, compatibilityVersion === null ? t("ctx_compatibility_notice_unknown") : t("ctx_compatibility_notice_unverified").replace("{version}", compatibilityVersion)), (0, import_react.createElement)("button", { type: "button", onClick: () => { dismissDshCompatibility(compatibilityVersion); setCompatibilityNoticeDismissed(true); }, style: { cursor: "pointer", flexShrink: 0, borderRadius: 6, border: "1px solid rgba(127,127,127,0.4)", background: "transparent", color: "inherit", fontFamily: "inherit", fontSize: 12, padding: "4px 10px" } }, t("ctx_compatibility_ack"))) : null,\n`;
+  text = text.replace(alertAnchor, alert + alertAnchor);
+
+  const finalMarkerCounts = DSH_COMPATIBILITY_NOTICE_MARKERS.map(marker => text.split(marker).length - 1);
+  if (!finalMarkerCounts.every((count, index) => count === expectedMarkerCounts[index])) {
+    throw new Error("DSH compatibility notice: patch incomplete or duplicated");
+  }
+  return { text, changed: true };
+};
+
 export const patchBiliClientBundle = (source) => {
   assertSyntax(source);
   let text = source;
   const steps = [];
+
+  if (!text.includes("function renderContextView(raw, t, lang)")) {
+    const contextAnchor = "function renderRemoteBlock(t, origin, errorReadout) {";
+    if (count(text, contextAnchor) !== 1) throw new Error("native context: render anchor changed");
+    text = text.replace(contextAnchor, NATIVE_CONTEXT_HELPER + "\n" + CONTEXT_WEBVIEW_HELPER + "\n" + contextAnchor);
+
+    let localeHits = 0;
+    text = text.replace(/^(\s*)"ctx_nodata": [^\n]+$/gm, (line, indent) => {
+      localeHits += 1;
+      return line + "\n" + indent + '"ctx_stale": ' + JSON.stringify(localeHits === 1
+        ? "当前运行的代理版本较旧，暂时无法提供上下文详情。请新建会话或重启 DSH。"
+        : "The running proxy is older than this page and cannot provide context details yet. Start a new session or restart DSH.") + ",";
+    });
+    if (localeHits !== 2) throw new Error("native context: expected two ctx_nodata locale anchors, found " + localeHits);
+
+    let compatibilityLocaleHits = 0;
+    text = text.replace(/^(\s*)"ctx_refresh": [^\n]+$/gm, (line, indent) => {
+      compatibilityLocaleHits += 1;
+      const zh = compatibilityLocaleHits === 1;
+      const entries = zh ? [
+        ["ctx_compatibility", "兼容性说明"],
+        ["ctx_compatibility_detail", "建议使用 DSH 0.2.3-alpha.4。上游 billion-context@0.1.219 有 DSH 0.2.3-alpha.2 和 0.2.3-alpha.4 的运行验证记录；其他版本未实测，不代表不兼容。验证针对上游原版，不代表本定制构建获得官方验证。插件不会因 DSH 版本阻止安装。"],
+        ["ctx_compatibility_source", "查看上游验证记录"],
+      ] : [
+        ["ctx_compatibility", "Compatibility"],
+        ["ctx_compatibility_detail", "Recommended: DSH 0.2.3-alpha.4. Upstream billion-context@0.1.219 has runtime validation records for DSH 0.2.3-alpha.2 and 0.2.3-alpha.4. Other versions are untested, not necessarily incompatible. Those results cover the upstream plugin, not this customized build. Installation is not blocked by DSH version."],
+        ["ctx_compatibility_source", "View upstream results"],
+      ];
+      return line + "\n" + entries.map(([key, value]) => indent + JSON.stringify(key) + ": " + JSON.stringify(value) + ",").join("\n");
+    });
+    if (compatibilityLocaleHits !== 2) throw new Error("native context: expected two ctx_refresh locale anchors, found " + compatibilityLocaleHits);
+
+    const statusAnchor = "    viaFallback: o.viaFallback === true\n  };";
+    if (count(text, statusAnchor) !== 1) throw new Error("native context: status parser anchor changed");
+    text = text.replace(statusAnchor, "    viaFallback: o.viaFallback === true,\n    contextViewPresent: Object.prototype.hasOwnProperty.call(o, \"contextView\"),\n    contextView: o.contextView !== null && typeof o.contextView === \"object\" ? o.contextView : null\n  };");
+
+    const contextAt = text.indexOf("  const contextPanel =");
+    const contextEnd = text.indexOf("  const panel =", contextAt);
+    if (contextAt < 0 || contextEnd < 0) throw new Error("native context: context panel boundaries changed");
+    let context = text.slice(contextAt, contextEnd);
+    const replaceOne = (label, before, after) => {
+      if (count(context, before) !== 1) throw new Error("native context: " + label + " anchor changed");
+      context = context.replace(before, after);
+    };
+
+    replaceOne("compatibility disclosure state", '    const [reloadTick, setReloadTick] = (0, import_react.useState)(0);', '    const [reloadTick, setReloadTick] = (0, import_react.useState)(0);\n    const [compatibilityOpen, setCompatibilityOpen] = (0, import_react.useState)(false);');
+
+    const branchStart = context.indexOf("    let middle;\n");
+    const branchEnd = context.indexOf("    } else if (status?.ok === true && status.phase === \"pre-first-request\") {", branchStart);
+    if (branchStart < 0 || branchEnd < 0) throw new Error("native context: session display branches changed");
+    const detailBranch = `    let middle;\n    if (origin === void 0) {\n      middle = hintP("degraded");\n    } else if (remoteBlocked) {\n      middle = renderRemoteBlock(t, origin, errorBox(liveEmbedError));\n    } else if (liveEmbed === "stale") {\n      middle = hintP("stale");\n    } else if (framed) {\n      const detailedUrl = \`${"${origin}"}/__bili/?embed=1&lang=${"${lang}"}${"${theme !== void 0 ? `&theme=${theme}` : \"\"}"}#/session/${"${encodeURIComponent(sessionId)}"}\`;
+      const fallback = status?.contextView !== null && status?.contextView !== void 0 ? renderContextView(status.contextView, t, lang) : hintP("ctx_nodata");
+      middle = (0, import_react.createElement)(ContextWebview, { key: reloadTick, url: detailedUrl, workspaceKey: "bili-context-patch:session:" + sessionId, fallback, loadingText: lang === "zh" ? "正在加载完整上下文详情…" : "Loading the full context details…", unavailableText: lang === "zh" ? "详细页面暂时无法嵌入，下面显示摘要；也可以点击“打开 Web UI”查看完整数据。" : 'The detailed page could not be embedded. A summary is shown below; use “Open Web UI” for the full view.' });
+`;
+    context = context.slice(0, branchStart) + detailBranch + context.slice(branchEnd);
+    replaceOne("detail fallback states", '    } else if (status === void 0) {', `    } else if (status?.ok === true && status.contextViewPresent !== true && status.panelPresent) {
+      middle = hintP("ctx_stale");
+    } else if (status?.ok === true && status.contextView === null) {
+      middle = hintP("ctx_nodata");
+    } else if (status === void 0) {`);
+    replaceOne("conversation viewport sizing", '{ ref: surfaceRef, style: { display: "flex", flexDirection: "column", height: "100%", minWidth: 0, minHeight: 0 } },', '{ ref: surfaceRef, style: { display: "flex", flexDirection: "column", height: "var(--dsh-conversation-viewport-height, calc(100vh - 144px))", width: "100%", minWidth: 0, minHeight: "240px" } },');
+    replaceOne("conversation webview slot sizing", '{ style: framed ? { display: "flex", flex: 1, minHeight: 0 } : { flex: 1, minHeight: 0, padding: 16 } },', '{ style: framed ? { display: "flex", flex: 1, width: "100%", minWidth: 0, minHeight: 0, overflow: "hidden" } : { flex: 1, minHeight: 0, padding: 16 } },');
+    replaceOne("compatibility disclosure control", '        openWebButton(origin, t, { fontSize: "13", lineHeight: "20px", padding: "4px 14px" })\n      ) : null,\n      (0, import_react.createElement)(\n        "div",', `        openWebButton(origin, t, { fontSize: "13", lineHeight: "20px", padding: "4px 14px" }),
+        (0, import_react.createElement)("button", { type: "button", "aria-expanded": compatibilityOpen, "aria-controls": "bili-dsh-compatibility-note", onClick: () => setCompatibilityOpen((value) => !value), style: { cursor: "pointer", borderRadius: 8, border: "1px solid rgba(127,127,127,0.4)", background: "transparent", color: "inherit", fontFamily: "inherit", fontSize: 13, lineHeight: "20px", padding: "4px 14px" } }, t("ctx_compatibility"))
+      ) : null,
+      (0, import_react.createElement)("div", { id: "bili-dsh-compatibility-note", role: "note", hidden: !compatibilityOpen, style: { flexShrink: 0, margin: "0 12px 8px", padding: "8px 12px", border: "1px solid rgba(127,127,127,0.3)", borderRadius: 8, background: "rgba(127,127,127,0.06)", fontSize: 12, lineHeight: 1.6, overflowWrap: "anywhere" } }, t("ctx_compatibility_detail"), " ", (0, import_react.createElement)("a", { href: "https://www.dsh.so/zh/artifact/billion-context", target: "_blank", rel: "noopener noreferrer", style: { color: "inherit", textDecoration: "underline" } }, t("ctx_compatibility_source"))),
+      (0, import_react.createElement)(
+        "div",`);
+    text = text.slice(0, contextAt) + context + text.slice(contextEnd);
+    steps.push("native context: full-size official session page via leased DSH webview");
+  } else {
+    const contextAt = text.indexOf("const contextPanel =");
+    const contextEnd = text.indexOf("const panel =", contextAt);
+    const context = contextAt >= 0 && contextEnd > contextAt ? text.slice(contextAt, contextEnd) : "";
+    if (!text.includes('contextViewPresent: Object.prototype.hasOwnProperty.call(o, "contextView")') || count(text, CONTEXT_WEBVIEW_HELPER) !== 1 ||
+        !text.includes('"ctx_compatibility": "兼容性说明"') || !text.includes('"ctx_compatibility": "Compatibility"') ||
+        !context.includes('"aria-expanded": compatibilityOpen') || !context.includes('id: "bili-dsh-compatibility-note"') || !context.includes("hidden: !compatibilityOpen") ||
+        !context.includes('height: "var(--dsh-conversation-viewport-height, calc(100vh - 144px))"') || !context.includes('width: "100%", minWidth: 0') ||
+        !text.includes("browser.acquire(workspaceKey)") || !text.includes("about:blank#") || !context || !context.includes("(0, import_react.createElement)(ContextWebview") || !context.includes("#/session/${encodeURIComponent(sessionId)}") || context.includes('createElement("iframe"')) {
+      throw new Error("native context: partial patch detected");
+    }
+    steps.push("native context: already applied");
+  }
 
   if (BANNER_MARKERS.every((marker) => !text.includes(marker))) {
     steps.push("upstream banner: already removed");
@@ -142,6 +443,10 @@ export const patchBiliClientBundle = (source) => {
     }
     steps.push("upstream banner: removed");
   }
+
+  const compatibilityNotice = patchDshCompatibilityNotice(text);
+  text = compatibilityNotice.text;
+  steps.push("DSH compatibility notice: " + (compatibilityNotice.changed ? "runtime-aware and dismissible" : "already applied"));
 
   if (count(text, '"probe_error": ') !== 2) {
     throw new Error("probe_error: expected exactly two locale values (zh + en) — upstream changed");

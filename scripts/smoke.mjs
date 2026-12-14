@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { readBiliBuild } from "./read-bili-build.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const distPath = resolve(process.argv[2] ?? join(here, "..", "vendor", "billion-context", "dist", "index.js"));
@@ -28,7 +29,7 @@ const fail = (message) => {
   process.exit(1);
 };
 
-const source = readFileSync(distPath, "utf8");
+const source = readBiliBuild(distPath, "utf8");
 if (source.includes(FORBIDDEN)) {
   fail(
     "this build still writes content-length itself (" +

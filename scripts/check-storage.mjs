@@ -10,7 +10,9 @@ import { runInNewContext } from "node:vm";
 import { pathToFileURL } from "node:url";
 import { uniqueBlockSpan } from "./patch-bili-client.mjs";
 
-const source = fs.readFileSync(process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url), "latin1");
+import { importBiliBindings, readBiliBuild } from "./read-bili-build.mjs";
+
+const source = readBiliBuild(process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url));
 const fn = name => uniqueBlockSpan(source, name, "function " + name + "(", { expression: true }).block;
 const names = ["resolveStorageMode", "resolveJsonWriterChoice", "unifiedSelectionIsSqlite", "effectiveJsonWriterOff"];
 const config = runInNewContext(names.map(fn).join("\n") + "\n({resolveStorageMode,effectiveJsonWriterOff});");
@@ -80,9 +82,9 @@ try {
   const short = join(root, "short.db"); fs.writeFileSync(short, walHead.subarray(0, 99));
   probe(short, false); probe(wal, false, true); probe(join(root, "absent.db"), false);
 
-  const inspect = join(root, "inspect.mjs");
-  fs.writeFileSync(inspect, source + "\nexport { UnifiedStore, planIngest, planIngestDelta };\n", "latin1");
-  const { UnifiedStore, planIngest, planIngestDelta } = await import(pathToFileURL(inspect).href);
+  const { UnifiedStore, planIngest, planIngestDelta } = await importBiliBindings(
+    process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url), root,
+    ["UnifiedStore", "planIngest", "planIngestDelta"]);
   const index = join(root, "refs.db");
   const store = UnifiedStore.open(index, "node:sqlite");
   try {

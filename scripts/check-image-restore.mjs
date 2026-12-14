@@ -3,14 +3,14 @@
 // shipped build carries. check-image-card covers the switch in the settings
 // card; this check drives the actual cache the proxy uses at run time.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readBiliBuild } from "./read-bili-build.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
 const dist = process.argv[2] ?? join(here, "vendor", "billion-context", "dist", "index.js");
-const source = readFileSync(dist, "latin1");
+const source = readBiliBuild(dist);
 const BEGIN = "// <bili-image-restore>", END = "// </bili-image-restore>";
 const start = source.indexOf(BEGIN), end = source.indexOf(END);
 assert(start >= 0 && end > start, "the build must carry the image-restore block");

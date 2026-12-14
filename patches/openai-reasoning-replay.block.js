@@ -1,3 +1,6 @@
+const SIDE_REQUEST_MAX_MSGS = 10;
+const REWRITE_MAX_KNOWN_RATIO = 0.5;
+
 function __biliOpenaiReplayMatch(previous, incoming) {
   return incoming !== undefined &&
     previous.wireIndex === incoming.wireIndex &&
@@ -34,6 +37,8 @@ function __biliOpenaiReasoningReplay(session, incoming, rendered, knownRefs) {
     if (!wanted.has(row.msgId)) continue;
     const previous = parseRow(row.content, row.seq, row.ts);
     if (!previous || byId.has(previous.id)) return null;
+    const stamp = session.state.tsStamps?.[previous.id];
+    if (typeof stamp === "number" && Number.isFinite(stamp)) previous.ts = stamp;
     byId.set(previous.id, previous);
   }
   const rows = [];

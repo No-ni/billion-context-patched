@@ -10,6 +10,9 @@
 | [发布流程](RELEASING.md) | 本地准备、提交审阅、CI 核验与失败重跑 |
 | [实现历史](PATCHES.md) | 补丁细节、历史方案与测量记录 |
 | [自修复记录](SELF-FIXES.md) | 上游尚未修复、由本仓库自行修复的行为，以及合并上游时的复核方法 |
+| [DSH NEXT 会话上下文页白屏](audits/2026-12-13-native-context-panel.md) | W8：宿主拦截 loopback iframe 的根因、官方历史方案与原生 status/contextView 修复及验证边界 |
+| [DSH 兼容性说明](audits/2026-12-13-dsh-compatibility-notice.md) | W9：上游市场实测范围、建议版本、定制构建边界和非阻断提示 |
+| [按上游验证记录自动提示 DSH 版本](audits/2026-12-13-upstream-driven-compat-warning.md) | W9 后续：运行时内核版本读取、精确市场测试名单、可关闭提醒、完整离线验证与真机验收边界 |
 | [大历史 fork 的延迟解析误判](audits/2026-12-11-fork-wire-comparability.md) | B33：旧补丁已生效但前置证明错误拒绝的根因，proxy/native 共享修复、旧判定更新、八组首轮继承回归与验证边界 |
 | [切换供应商后的快速路径续轮](audits/2026-12-09-model-switch-fastpath-replay.md) | B32 补充：续轮 `fastpath HIT` 误报 `unannounced-rewrite`、裁剪引用与半清理状态的根因、引用别名、负向用例与模拟验收 |
 | [0.8.7 全量重发移除旧推理](audits/2026-12-01-openai-reasoning-replay.md) | B32，切换供应商后首轮混入旧推理、续轮误裁引用的根因、合成回归与本机归档回放 |

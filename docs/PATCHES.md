@@ -8,7 +8,7 @@
 - 当前固定基线：上游 `0d94a8a2`（上游版本号仍是 0.1.213，kernel 0.0.196）；从旧 `406193b2` 的迁移见第 28 节，第 15 节保存当时的来源历史。
 - 我们的改动不是一份 diff：bili 构建上的二十六组补丁由 `scripts/patch-bili-build.mjs`（B20 在 `scripts/patch-bili-client.mjs`）按锚点重打（第 0.2 节），其余改动都在我们自己的文件里（第 0.1 节）
 
-项目需求及验收以 [SPEC.md](SPEC.md) 为准。当前维护分为 bili 构建 B1–B27、包装包 W1–W7、安装与运维 I1–I5 三组，见 MAINTENANCE；第 0 节保留实现索引。
+项目需求及验收以 [SPEC.md](SPEC.md) 为准。当前维护分为 bili 构建 B1–B33、包装包 W1–W9、安装与运维 I1–I5 三组，见 MAINTENANCE；第 0 节保留实现索引。
 
 ## 0. 一页看完（改了什么、下次怎么核对）
 
@@ -1108,3 +1108,46 @@ OpenAI 插件道在全量解析时按顺序对照统一记录中的上轮核心�
 **修复**：`patches/fork-wire-comparability.block.js` 对已物化历史保留原校验；对内部延迟占位从原始请求扫描全部消息跨度并逐条校验，不常驻第二份完整历史。`scripts/patch-fork-wire.mjs` 由 proxy/native 两补丁器共用，完整函数边界替换且拒绝不一致的已有块。证明版本使同哈希的旧判定在下一份真实历史到达时重算并落盘，不清空压缩块、引用或用户历史。真实附件、未知内容、解析失败和 fork 冲突仍按原边界拒绝。
 
 **验证与边界**：`check-fork-wire.mjs` 对最终两构建检查解析策略一致、旧判定迁移及字节幂等，并支持保存的旧构建 `--expect-regressed` 对照；`check-e2e-mock.mjs --fork-only` 通过完整 native 收养和真实回环代理验证首发前已有摘要，首发 21,214 B（完整历史 1,388,828 B），覆盖八组相邻场景。分叉点切进压缩块时只能展开实际继承片段，不能采用含父会话未来内容的摘要；本条不承诺所有多模态和跨块分叉都与父末轮一样小。完整门禁与未覆盖项见 [B33 审计](audits/2026-12-11-fork-wire-comparability.md)。
+
+## 49. 2026-12-13：会话上下文页恢复官方完整详情（W8）
+
+**用户可见问题**：DSH NEXT 2.0.25 的会话「上下文」标签打开后空白；插件单独提供的 Web UI 和外部浏览器访问正常。
+
+**根因与归属**：已检查该电脑实际运行版本的桌面包与窗口导航处理：会话页使用 `http://127.0.0.1:18806/__bili/...` 子框架，DSH 只允许应用自有 `dsh-app://app/` 页面作为子框架导航，因此 loopback HTTP iframe 留在 `about:blank`。这是当前 DSH 宿主策略与官方插件嵌入方式的兼容冲突，不是 B19/B21 或 0.1.219 服务端补丁导致的。官方 `billion-context@0.1.219` 客户端确实采用了 iframe 方案（合并 PR [#4086](https://github.com/ranxianglei/billion-context/pull/4086)）；官方在此前已实现、后又替换掉了原生上下文页（PR [#3886](https://github.com/ranxianglei/billion-context/pull/3886)）。DSH issue [#1223](https://github.com/anywhere-labs/dsh-desktop/issues/1223) 的 `dsh-app://app` 同源 iframe 请求标记问题由 [PR #1310](https://github.com/anywhere-labs/dsh-desktop/pull/1310) 修复并在 2.0.18-next 发布。该 PR 只认证自有窗口中精确应用 authority 内的同源 frame；当前 iframe 是 `http://127.0.0.1`，跨出 `dsh-app://app` origin，因此该修复不覆盖本问题。
+
+**首次修复**：在 `scripts/patch-bili-client.mjs` 中恢复轻量原生路径，复用宿主 React runtime 与 status API 的 `contextView`，避免被拦截的 loopback iframe。用户实测后指出该摘要并非原版完整详情，不能作为最终交付。
+
+**后续修正**：保留官方 `/__bili/?embed=1#/session/<sessionId>` 详情路由，并使用 DSH 主进程现有的 `dshDesktop.browser` lease。渲染器为每个 DSH 会话单独申请 partition key，创建带 `data-sidebar-browser-frame` 标记的隔离 webview，先附加 `about:blank#<lease>` 让宿主验证，再在 `dom-ready` 后加载官方详情 URL；导航失败、卸载、会话切换时销毁 webview 并释放 lease，外链交回 DSH 外部打开。没有兼容 bridge 或页面失败时才显示 `contextView` 摘要回退。没有放宽普通 iframe、webview attachment、导航 allowlist、网络分区或 DSH 主进程安全策略；设置页现有 Web UI iframe 不变。所有改动由 patcher 从干净官方 client 派生，不手改生成 bundle。
+
+**验证入口**：`scripts/check-upstream-ux.mjs` 检查最终客户端保留官方会话 URL 和会话 ID、lease 生命周期/标记/inert bootstrap、外链处理、失败/无 bridge 回退、状态与轮询、没有被拦截的普通 iframe、幂等和部分补丁拒绝。已安装 DSH NEXT 2.0.25 的 asar 静态确认包含同版本 browser lease preload 与主进程校验实现；历史日志显示 DSH 使用动态 web 端口（如 60775），和插件代理固定端口 18806 分离。静态检查不能代替用户机器的真实详情渲染，因此未宣称视觉验收；本机后续启动后应确认完整详情、WebView 生命周期与无安全拦截。
+
+## 50. 2026-12-13：会话详情 webview 缩成左上角（W8 二次修复）
+
+**用户反馈**：详情页路由能够打开，但两张实测图都只在会话面板左上角显示约数百像素宽的内容，长提示被窄列折行，详细数据区不可见。独立 Web UI 路由在普通浏览器中内容完整。
+
+**根因**：此前的测试只确认 URL、lease 生命周期和 guest 加载事件，不测实际布局。DSH 会话视图区位于纵向滚动容器，当前 active `.viewArea` 使用 `flex: 1 0 auto; min-height: auto`；插件在横向 flex slot 内渲染 `ContextWebview`，子项没有显式 `flex-grow` 和 `min-width: 0`。webview 的 `width:100%` 因父级按内容收缩而解析到嵌入元素固有宽度附近，详情页因此被缩成窄列；高度链也只依赖不确定的 `height:100%`，没有绑定 DSH 提供的会话可视高度。这是插件这次自定义 WebView 容器布局缺陷，不是官方详情数据损坏或 0.1.219 的上下文计算问题。
+
+**修复**：会话页根容器改用宿主 `--dsh-conversation-viewport-height` 明确设定可见高度（旧宿主回退到视口高度计算，保留 240px 最小高度）；内容行及 WebView React 根、挂载点和 guest 均设 `width:100%`、`min-width:0` 与 flex 填充，内容超长时由详情 Web UI 自己滚动。官方路由、lease/隔离 partition、受限导航和失败摘要回退保持不变，不改 DSH 文件或安全策略。
+
+**内部高度**：DSH NEXT 所带 Electron 用 `:host { display: flex }` 拉伸内部 iframe。插件的 `display: block` 覆盖了这条样式，即使外框已占满，内部文档仍会停在 150px 高。挂载点就绪后和 webview 本身都使用 `display: flex`，与 DSH 侧栏浏览器一致。
+
+**回归**：`check-upstream-ux.mjs` 现在断言宿主视口高度绑定、slot 宽度占满、React guest 和原生 webview 在两轴伸展；生命周期测试同时核对实际传给 guest 的宽高/flex 样式。另以真实 `/__bili/?embed=1#/session/<id>` 页面检查完整详情数据，并在 DSH 等价滚动容器布局中测窗口初始尺寸与缩放后的 guest 宽高；桌面应用的最终重启后视觉验收须与自动布局回归分开记录。
+
+## 51. DSH 兼容性提示（W9）
+
+**需求与证据**：上游 `billion-context@0.1.219` 没有 `engines.dsh` 或 DSH peer 版本范围。dsh.so 市场矩阵截至 2026-12-12 标注该上游包在 DSH `0.2.3-alpha.2`、`0.2.3-alpha.4` 运行验证通过。两个离散测试点不能外推成连续支持区间，官方原包验证也不能当成本定制包获得认证。
+
+**实现**：`scripts/patch-bili-client.mjs` 在会话「上下文」页工具栏增加默认收起的「兼容性说明」，键盘可展开，包含推荐 DSH `0.2.3-alpha.4`、两项上游实测记录、未实测及定制构建边界，并链接公开市场页面。文案明确安装不按 DSH 版本阻拦。当前 DSH 客户端插件上下文未提供可依赖的宿主版本字段，因此提示不冒充动态检测，也不新增 host API、最低/最高版本声明或安装门禁。
+
+**验证**：`check-upstream-ux.mjs` 检查中英文文案、推荐/已测版本、资格边界、辅助说明可展开、外链安全属性、无阻拦表述及干净上游首次打补丁/再次打补丁幂等。离线门禁不证明实际宿主版本或本定制构建的兼容性；真机运行仍应单独验证。
+
+
+## 52. 按上游验证记录自动提示 DSH 版本（W9）
+
+**需求确认**：用户指定将 dsh.so 对上游 `billion-context@0.1.219` 的公开实测版本直接作为本插件提示判定依据。精确名单为 DSH `0.2.3-alpha.2` 与 `0.2.3-alpha.4`；不把两点扩展为范围。名单以外代表“未列入上游验证清单”，不表示确定不兼容，也不声称本定制构建获得官方认证。
+
+**版本读取**：当前前端 `dshDesktop` bridge 未提供 DSH 内核版本字段，不能用 Electron 或 User-Agent 猜。代理服务增加只读 `GET /__bili/plugin/compatibility`，在 Node 端从当前插件模块路径向上最多八层读取 `node_modules/@deepseek-ai/dsh/package.json` 的 `version`，与上游已有 DSH 版本探测使用同一查找路径。响应允许跨源客户端读取，并只返回内核版本；找不到或元数据异常返回 `null`。不新增 DSH 主进程 API，也不触及安装规则。
+
+**界面行为**：会话「上下文」页加载时读取一次，点“刷新”时重查。命中精确上游验证名单不提示；其他/未知版本显示可关闭的非阻断提示，保留原有手动兼容性说明与证据链接。“我知道了”按精确 DSH 版本及清单标识保存；换版本或更新验证名单后重新提示。页面仍可浏览完整会话数据，提示不拦截安装、启动或继续使用。
+
+**验证**：`check-upstream-ux.mjs` 对查找函数用临时 node_modules 树验证精确读取与损坏清单降级；用假响应验证 endpoint JSON/CORS；客户端测试 exact-match、不外推、未知值、版本隔离的确认状态、中英文文案、刷新触发、非阻断状态与可关闭操作，并检查幂等和部分补丁拒绝。离线检查通过后仍需在真实 DSH 中确认 endpoint 返回的版本及实际提示显示，本轮不安装候选、不重启 DSH。

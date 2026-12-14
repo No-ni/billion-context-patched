@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // B29: exercise the fallback shipped in the proxy build.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readBiliBuild } from "./read-bili-build.mjs";
 import { runInNewContext } from "node:vm";
 
 const dist = process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url);
-const source = readFileSync(dist, "latin1");
+const source = readBiliBuild(dist);
 const from = source.indexOf("function legacyFor(");
 const to = source.indexOf("function parseRow(", from);
 assert(from >= 0 && to > from, "missing snapshot render helpers");

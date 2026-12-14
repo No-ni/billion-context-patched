@@ -21,7 +21,15 @@ export function patchBiliCompactionGate(source) {
   if (originalCount === 0 && patchedCount === 1) {
     return { text: source, step: "preset lookup already guarded" };
   }
-  throw new Error("compaction gate preset lookup: expected one unpatched or already guarded helper");
+  const splitOriginal = 'function presetRegistryOf(ctx){let direct;try{direct=ctx.agentPresets}catch{direct=void 0}if(direct!==void 0)return direct;if(typeof ctx.get!=="function")return void 0;const candidate=ctx.get("agentPresets");return candidate===null||typeof candidate!=="object"?void 0:candidate}';
+  if (source.split(splitOriginal).length === 2 && patchedCount === 0) {
+    return { text: source.replace(splitOriginal, patched), step: "split preset lookup guarded" };
+  }
+  if (!source.includes("function presetRegistryOf(") &&
+      source.includes('import{hostPlaneOverrideLostWarning,hostPlaneRowsMissingAutoFalse,registerCompactionDisable}')) {
+    return { text: source, step: "preset lookup belongs to the checked shared chunk" };
+  }
+  throw new Error("compaction gate: unknown preset lookup; re-derive the patch");
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

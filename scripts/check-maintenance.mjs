@@ -29,9 +29,12 @@ for (let n = 1; n <= Number(imageRange[1]); n++) {
 const mapped = [...maintenance.matchAll(/^\| ((?:B|W|I)\d+) \|/gm)].map(match => match[1]);
 assert.equal(new Set(mapped).size, mapped.length, "duplicate implementation mappings");
 assert.deepEqual(mapped.toSorted(), expectedMapped.toSorted(), "SPEC and implementation/check mappings differ");
-const rolloutBuild = read("vendor/billion-context/dist/index.js");
-assert.match(rolloutBuild, /pluginMsgIdIncremental:\{percent:0\}/, "R1 incremental message IDs must default to 0%");
-const rolloutPlan = rolloutBuild.match(/ROLLOUT_FEATURES=\{[^;]+;/)?.[0];
+const rolloutFiles = ["vendor/billion-context/dist/index.js", ...readdirSync(join(root, "vendor/billion-context/dist/chunks"), { withFileTypes: true })
+  .filter(entry => entry.isFile() && entry.name.endsWith(".js"))
+  .map(entry => "vendor/billion-context/dist/chunks/" + entry.name)];
+const rolloutBuild = rolloutFiles.map(read).join("\n");
+assert(/pluginMsgIdIncremental:\s*\{\s*percent:\s*0\s*\}/.test(rolloutBuild), "R1 incremental message IDs must default to 0%");
+const rolloutPlan = rolloutBuild.match(/ROLLOUT_FEATURES\s*=\s*\{[^;]+;/)?.[0].replace(/^(?:var|const)\s+ROLLOUT_FEATURES\s*=\s*/, "const ROLLOUT_FEATURES=");
 const rolloutFunctions = rolloutBuild.slice(
   rolloutBuild.indexOf("function rolloutEnvName("),
   rolloutBuild.indexOf("function rolloutDecisions("),

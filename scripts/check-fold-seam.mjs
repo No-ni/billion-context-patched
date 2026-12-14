@@ -26,6 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { gzipSync } from "node:zlib";
 import { startGateway } from "./fixtures/e2e-mock/gateway.mjs";
+import { readBiliBuild } from "./read-bili-build.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const argv = process.argv.slice(2);
@@ -76,11 +77,15 @@ async function eventually(fn, label, timeout = 15000) {
 async function reservePort() { const server = createServer(); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve)); const port = server.address().port; await new Promise(resolve => server.close(resolve)); return port; }
 
 const gateway = await startGateway();
-const configuration = { upstream: gateway.origin, upstreamProxyMode: "direct", autoUpdate: false, advisoryCheck: false, releaseNotesCheck: false, remoteAnnouncementsUrl: gateway.origin + "/announcements", mitm: { enabled: false }, modelContextLimit: 4000,
+// Keep the large incident transcript and the original fold/rejection assertions.
+// The split upstream adds prompt/tool overhead; 10K still forces compression
+// while allowing the mandatory retained tail and real summary to fit.
+const seamWindow = 10000;
+const configuration = { upstream: gateway.origin, upstreamProxyMode: "direct", autoUpdate: false, advisoryCheck: false, releaseNotesCheck: false, remoteAnnouncementsUrl: gateway.origin + "/announcements", mitm: { enabled: false }, modelContextLimit: seamWindow,
   storage: { unified: "full", jsonWriter: "off", sqliteAutoDownload: false },
   rollout: { installId: "fold-seam-install", features: { snapshotRender: true, snapshotRenderShadow: false, pluginLaneServerHistory: true } },
   compress: { preserveRecentMessages: 2, preserveRecentTokens: 0, minCompressRangeChars: 1, minSummaryLength: 1, maxSummaryLength: 2000, requireNudge: false, requireRecommendation: false },
-  providers: { [gateway.origin]: { models: { "mock-model": { context: 4000, output: 512 } }, calibration: { disabled: true } } } };
+  providers: { [gateway.origin]: { models: { "mock-model": { context: seamWindow, output: 512 } }, calibration: { disabled: true } } } };
 
 const guard = pathToFileURL(join(repo, "scripts/fixtures/e2e-mock/loopback-guard.mjs")).href;
 let proxy;
@@ -109,7 +114,7 @@ async function stopProxy(run) {
   clearTimeout(timer);
   if (!run.exit) { run.child.kill("SIGKILL"); await run.exited; }
 }
-const headers = cid => ({ "x-bili-plugin": "fold-seam-e2e", "x-bili-plugin-conversation": cid, "x-bili-plugin-agent": "main", "x-bili-plugin-model": "mock-model", "x-bili-plugin-context-window": "4000", "x-accel-compress": "off", "x-accel-rid": randomUUID() });
+const headers = cid => ({ "x-bili-plugin": "fold-seam-e2e", "x-bili-plugin-conversation": cid, "x-bili-plugin-agent": "main", "x-bili-plugin-model": "mock-model", "x-bili-plugin-context-window": String(seamWindow), "x-accel-compress": "off", "x-accel-rid": randomUUID() });
 // DSH pins one id per core message (an assistant turn splits into a reasoning
 // core, a text core and one core per tool call). Keep the ids of early wire
 // messages stable and mint fresh ones for the rest, so a provider switch looks
@@ -249,7 +254,7 @@ const archived = (rid, stage, attempt = 0) => {
 };
 
 async function checkArchive() {
-  const build = readFileSync(entry, "latin1");
+  const build = readBiliBuild(entry);
   const archiveBlock = build.match(/\/\/ <bili-fold-archive>[\s\S]*?\/\/ <\/bili-fold-archive>/)?.[0];
   assert(archiveBlock, "candidate must include the archive helper");
   const capture = runInNewContext(archiveBlock + "\n__biliArchiveCapture", { Buffer, Headers });
@@ -512,6 +517,7 @@ async function checkReasoningReplay() {
   const model = incidentArchive ? "deepseek-v4.1-flash" : "mock-model";
   const context = incidentArchive ? 572000 : 16000;
   configuration.providers[gateway.origin].models[model] = { context, output: 512 };
+  configuration.rollout.features.pluginFullResendWatermark = true;
   proxy = await startProxy(true);
   const send = async (messages, extra = {}, extraHeaders = {}) => {
     const response = await json(proxy.port, "/bili/" + gateway.origin + "/v1/chat/completions",
@@ -700,7 +706,13 @@ async function checkExistingFoldSeam() {
   proxy = await startProxy();
   const first = await chat("fold-seam", firstTurn);
   assert.equal(first.status, 200, first.text);
-  assert(forwarded().at(-1).decoded.toString("utf8").includes(marker), "the first turn must carry the whole transcript");
+  const firstForwarded = forwarded();
+  assert(firstForwarded.at(-1).decoded.toString("utf8").includes(marker), "the first turn must carry the whole transcript");
+  const summaryCalls = () => forwarded().filter(record => !record.body.stream &&
+    record.body.messages?.some(message => message.role === "system" &&
+      /TASK:\s*The conversation segment below/.test(JSON.stringify(message.content))));
+  assert(summaryCalls().length >= 1, "the over-window seam must exercise a successful official distillation request");
+  assert.match(JSON.stringify(summaryCalls()[0].body), /MOCK_SUMMARY|TASK:|conversation segment below|distill/i);
 
   const after = await snapshot("fold-seam");
   const activeBlocks = (await detail(after.sessionId)).blockDetails.filter(block => block.active);

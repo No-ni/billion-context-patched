@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { relayChannelsFromProfile, rewriteUpstreamPatch } from "../lib/profile.js";
 import { patchAcceleratorSources } from "./patch-accelerator.mjs";
 import { patchBiliClientBundle } from "./patch-bili-client.mjs";
-import { patchBiliAgentBundle } from "./patch-bili-agent.mjs";
+import { patchBiliAgentBundle, patchBiliSplitDist } from "./patch-bili-agent.mjs";
 import { patchBiliCompactionGate } from "./patch-bili-compaction-gate.mjs";
 import { assertAgentUpstreamUx } from "./check-upstream-ux.mjs";
 
@@ -72,6 +72,9 @@ const option = (name) => {
   const at = argv.indexOf(name);
   return at >= 0 ? argv[at + 1] : undefined;
 };
+const fileList = (from, prefix = "") => readdirSync(join(from, prefix), { withFileTypes: true }).flatMap((item) =>
+  item.isDirectory() ? fileList(from, join(prefix, item.name)) : [join(prefix, item.name)],
+);
 
 const dryRun = argv.includes("--dry-run");
 // Two jobs for one script. By default it builds the package inside a profile -
@@ -104,6 +107,21 @@ const vendorAccelerator = join(vendorDir, ACCELERATOR);
 const outputBuild = buildMode && existsSync(join(wrapperDir, "package.json"))
   ? JSON.parse(readFileSync(join(wrapperDir, "package.json"), "utf8")).patchBuild
   : undefined;
+
+const copyInto = (from, to, files) => {
+  for (const file of files) {
+    const source = join(from, file);
+    if (!existsSync(source)) fail("missing " + source + " — incomplete " + from);
+    const destination = join(to, file);
+    if (resolve(source) === resolve(destination)) continue;
+    if (dryRun) {
+      say("would copy " + file + " -> " + to);
+      continue;
+    }
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(source, destination);
+  }
+};
 
 if (!buildMode && !existsSync(manifestPath)) fail("no profile manifest at " + manifestPath);
 
@@ -196,19 +214,22 @@ const isPatchedBuild = (file) => {
     return false;
   }
 };
-if (resolve(target) !== resolve(vendorBili) && !existsSync(repoBuild) && !isPatchedBuild(sourceBuild)) {
+const sourceIsSplit = existsSync(join(target, "dist", "chunks"));
+if (resolve(target) !== resolve(vendorBili) && !sourceIsSplit && !existsSync(repoBuild) && !isPatchedBuild(sourceBuild)) {
   fail("source build is not patched; run scripts/patch-bili-build.mjs on " + sourceBuild + " before installing it");
 }
 const pendingBuild = existsSync(repoBuild)
   ? repoBuild
-  : resolve(target) !== resolve(vendorBili) && isPatchedBuild(sourceBuild)
+  : resolve(target) !== resolve(vendorBili) && (sourceIsSplit || isPatchedBuild(sourceBuild))
     ? sourceBuild
     : null;
 const candidateBuild = pendingBuild ?? (existsSync(installedBuild) ? installedBuild : null);
+const splitCandidate = sourceIsSplit;
 let stagedBuild = null;
 let stagedAgent;
 let patchedBiliAgent;
 let patchedCompactionGate;
+let stagedDist;
 if (!dryRun && candidateBuild) {
   const stage = mkdtempSync(join(tmpdir(), "bili-install-"));
   process.on("exit", () => {
@@ -217,16 +238,25 @@ if (!dryRun && candidateBuild) {
   });
   stagedBuild = join(stage, "index.js");
   copyFileSync(candidateBuild, stagedBuild);
-  execFileSync(process.execPath, [join(here, "patch-bili-build.mjs"), stagedBuild], {
+  const candidateDist = join(target, "dist");
+  if (splitCandidate) {
+    stagedDist = join(stage, "dist");
+    copyInto(candidateDist, stagedDist, fileList(candidateDist));
+    stagedBuild = join(stagedDist, "index.js");
+  }
+  execFileSync(process.execPath, splitCandidate
+    ? [join(here, "patch-bili-build.mjs"), "--split-dir", dirname(stagedBuild)]
+    : [join(here, "patch-bili-build.mjs"), stagedBuild], {
     stdio: ["ignore", "ignore", "inherit"], timeout: 30000,
     env: { ...process.env, ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
   });
-  patchedBiliAgent = patchBiliAgentBundle(readFileSync(join(target, "dist/agent/dsh-native.js"), "utf8"));
+  if (splitCandidate) patchBiliSplitDist(stagedDist);
+  patchedBiliAgent = patchBiliAgentBundle(readFileSync(join(splitCandidate ? stagedDist : join(target, "dist"), "agent/dsh-native.js"), "utf8"));
   patchedCompactionGate = patchBiliCompactionGate(readFileSync(join(target, "dist/agent/dsh-compaction-gate.js"), "utf8"));
   stagedAgent = join(stage, "dsh-native.mjs");
   writeFileSync(stagedAgent, patchedBiliAgent.text);
   execFileSync(process.execPath, ["--check", stagedAgent], { stdio: ["ignore", "ignore", "inherit"], timeout: 10000 });
-  assertAgentUpstreamUx(stagedAgent);
+  if (!splitCandidate) assertAgentUpstreamUx(stagedAgent);
 }
 const smokeTarget = stagedBuild;
 // A build that fails its own smoke test never replaces a working one. The call
@@ -350,7 +380,7 @@ try {
     readFileSync(join(acceleratorPath, "lib/ledger.js"), "utf8"),
   );
   if (!dryRun) {
-    const stage = dirname(stagedBuild);
+    const stage = splitCandidate ? dirname(dirname(stagedBuild)) : dirname(stagedBuild);
     for (const [file, source] of [["accelerator-index.mjs", patchedAccelerator.index], ["accelerator-ledger.mjs", patchedAccelerator.ledger]]) {
       const candidate = join(stage, file);
       writeFileSync(candidate, source);
@@ -365,34 +395,14 @@ try {
 // Anything the profile declares becomes a card in the plugin list, so neither
 // upstream package stays declared. Their files are copied in here instead, and
 // the copy is derived on every run — never edited by hand.
-const copyInto = (from, to, files) => {
-  for (const file of files) {
-    const source = join(from, file);
-    if (!existsSync(source)) fail("missing " + source + " — incomplete " + from);
-    const destination = join(to, file);
-    if (resolve(source) === resolve(destination)) continue;
-    if (dryRun) {
-      say("would copy " + file + " -> " + to);
-      continue;
-    }
-    mkdirSync(dirname(destination), { recursive: true });
-    copyFileSync(source, destination);
-  }
-};
 
-// billion-context: both host entries, the browser bundle, the layer the wrapper
-// merges, its manifest (the plugin reads its own version and repository from it)
-// and build-info.json (the proxy reports the build it was made from).
-const BILI_FILES = [
-  "package.json",
-  "dsh.bundle.patch.yml",
-  "dist/build-info.json",
-  "dist/agent/dsh-native.js",
-  "dist/agent/dsh-compaction-gate.js",
-  "dist/agent/dsh-native-client.js",
-];
+// Copy the whole dist tree. Since 0.1.219, entry files import hashed shared
+// chunks and a single-file copy silently breaks the official package.
+// billion-context: the manifest, bundle layer, and every dist artifact.
+const BILI_FILES = ["package.json", "dsh.bundle.patch.yml", ...fileList(join(target, "dist")).map(file => "dist/" + file)];
 if (resolve(target) !== resolve(vendorBili)) copyInto(target, vendorBili, BILI_FILES);
 else say("billion-context: already vendored at " + vendorBili);
+if (!dryRun && stagedDist) copyInto(stagedDist, join(vendorBili, "dist"), fileList(stagedDist));
 if (!dryRun && patchedBiliAgent) writeFileSync(join(vendorBili, "dist/agent/dsh-native.js"), patchedBiliAgent.text);
 if (!dryRun && patchedCompactionGate) writeFileSync(join(vendorBili, "dist/agent/dsh-compaction-gate.js"), patchedCompactionGate.text);
 
@@ -405,9 +415,6 @@ const acceleratorFiles = (from) => [
         .map((name) => "lib/" + name)
     : []),
 ];
-const fileList = (from, prefix = "") => readdirSync(join(from, prefix), { withFileTypes: true }).flatMap((item) =>
-  item.isDirectory() ? fileList(from, join(prefix, item.name)) : [join(prefix, item.name)],
-);
 const yamlFiles = fileList(join(here, "..", "vendor", "yaml"));
 copyInto(join(here, "..", "vendor", "yaml"), join(vendorDir, "yaml"), yamlFiles);
 const zodFiles = fileList(join(here, "..", "vendor", "zod"));

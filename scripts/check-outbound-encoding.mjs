@@ -7,11 +7,12 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { uniqueBlockSpan } from "./patch-bili-client.mjs";
+import { readBiliBuild } from "./read-bili-build.mjs";
 import { brotliCompressSync, brotliDecompressSync, gzipSync, gunzipSync } from "node:zlib";
 
 const here=dirname(fileURLToPath(import.meta.url));
@@ -19,7 +20,7 @@ const argument=process.argv[2];
 assert(process.argv.length<=3,"expected one candidate path or --block");
 const blockOnly=argument==="--block";
 const target=resolve(blockOnly?join(here,"..","patches","outbound-encoding.block.js"):argument??join(here,"..","vendor","billion-context","dist","index.js"));
-const source=readFileSync(target,"latin1");
+const source=blockOnly?readFileSync(target,"latin1"):readBiliBuild(target);
 const start=source.indexOf("var __biliEncZlib=");
 const end=blockOnly?source.length:source.indexOf("async function fetchWithTimeout(",start);
 assert(start>=0&&end>start,"cannot find encoder in "+target);
@@ -341,15 +342,23 @@ try{
   if(!blockOnly){
     const currentPolicy=uniqueBlockSpan(source,"current encoding policy","function __biliEncPolicy(").block;
     assert.notEqual(currentPolicy,legacyPolicy,"candidate must contain the updated encoding policy");
-    const migrationFixture=join(scratch,"legacy-encoding-policy.mjs");
-    writeFileSync(migrationFixture,source.replace(currentPolicy,legacyPolicy));
+    const split=existsSync(join(dirname(target),"chunks"));
+    const migrationFixture=split?join(scratch,"migration-dist","index.js"):join(scratch,"legacy-encoding-policy.mjs");
+    if(split){
+      cpSync(dirname(target),dirname(migrationFixture),{recursive:true});
+      const chunks=join(dirname(migrationFixture),"chunks");
+      const owners=readdirSync(chunks).filter(file=>file.endsWith(".js")&&readFileSync(join(chunks,file),"latin1").includes(currentPolicy));
+      assert.equal(owners.length,1,"one shared chunk owns the encoding policy");
+      const owner=join(chunks,owners[0]);
+      writeFileSync(owner,readFileSync(owner,"latin1").replace(currentPolicy,legacyPolicy),"latin1");
+    }else writeFileSync(migrationFixture,source.replace(currentPolicy,legacyPolicy));
     const patcher=join(here,"patch-bili-build.mjs");
-    const patch=()=>execFileSync(process.execPath,[patcher,migrationFixture],{cwd:join(here,".."),stdio:"pipe"});
+    const patch=()=>execFileSync(process.execPath,split?[patcher,"--split-dir",dirname(migrationFixture)]:[patcher,migrationFixture],{cwd:join(here,".."),stdio:"pipe"});
     patch();
-    const migrated=readFileSync(migrationFixture,"latin1");
+    const migrated=readBiliBuild(migrationFixture);
     assert(migrated.includes(currentPolicy),"known 0.7.2 encoding policy migrates to the new fail-closed behavior");
     patch();
-    assert.equal(readFileSync(migrationFixture,"latin1"),migrated,"migrated candidate is byte-idempotent");
+    assert.equal(readBiliBuild(migrationFixture),migrated,"migrated candidate is byte-idempotent");
     cases++;
     console.log("  known previous encoding helper migrates once and stays byte-idempotent");
   }

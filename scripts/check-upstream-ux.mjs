@@ -12,13 +12,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
-import { BANNER_MARKERS, patchBiliClientBundle, uniqueBlockSpan } from "./patch-bili-client.mjs";
-import { NATIVE_WS_HEADERS_MARKERS, patchBiliAgentBundle } from "./patch-bili-agent.mjs";
+import { BANNER_MARKERS, DSH_COMPATIBILITY_NOTICE_MARKERS, patchBiliClientBundle, uniqueBlockSpan } from "./patch-bili-client.mjs";
+import { DSH_COMPATIBILITY_RUNTIME_MARKERS, NATIVE_WS_HEADERS_MARKERS, patchBiliAgentBundle, patchDshCompatibilityRuntime } from "./patch-bili-agent.mjs";
+import { readBiliBuild } from "./read-bili-build.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -77,33 +79,64 @@ const assertImageConfigKeys = (text, what) => {
   return { initializer: matches[0][0], keys };
 };
 
-const assertProxyConfigMigration = (text, config) => {
+const assertProxyConfigMigration = (distPath, text, config) => {
   const current = config.initializer;
   const originalKeys = config.keys.filter(key => !IMAGE_CONFIG_KEYS.includes(key));
   const fixtures = [
     ["original registry", "KNOWN_TOP_LEVEL_KEYS=new Set(" + JSON.stringify(originalKeys) + ")"],
   ];
   const dir = mkdtempSync(join(tmpdir(), "bili-image-config-"));
-  const path = join(dir, "index.js");
   const patcher = join(here, "scripts", "patch-bili-build.mjs");
-  const run = () => spawnSync(process.execPath, [patcher, path], { encoding: "utf8", timeout: 30000 });
+  const chunkDir = join(dirname(distPath), "chunks");
+  const split = existsSync(chunkDir);
+  const path = split ? join(dir, "dist", "index.js") : join(dir, "index.js");
+  const run = () => spawnSync(process.execPath, split ? [patcher, "--split-dir", dirname(path)] : [patcher, path], { encoding: "utf8", timeout: 30000 });
+  const readTree = (root, prefix = "", into = new Map()) => {
+    for (const entry of readdirSync(prefix === "" ? root : join(root, prefix), { withFileTypes: true })) {
+      const rel = prefix === "" ? entry.name : prefix + "/" + entry.name;
+      if (entry.isDirectory()) readTree(root, rel, into);
+      else into.set(rel, readFileSync(join(root, rel), "latin1"));
+    }
+    return into;
+  };
+  // The split build keeps the registry in a shared chunk. Copy the whole dist
+  // and patch it as a directory: the migration has to work where it really
+  // ships, and the result must still match every file of the checked build.
+  const original = split ? (cpSync(dirname(distPath), dirname(path), { recursive: true }), readTree(dirname(path))) : null;
+  const mutateRegistry = (replacement) => {
+    if (!split) {
+      const next = text.replace(current, replacement);
+      writeFileSync(path, next, "latin1");
+      return next;
+    }
+    const target = [...original.entries()].find(([, source]) => source.includes(current));
+    assert(target, "the staged split build must carry the config registry once");
+    writeFileSync(join(dirname(path), target[0]), target[1].replace(current, replacement), "latin1");
+    return null;
+  };
   try {
     for (const [label, registry] of fixtures) {
-      writeFileSync(path, text.replace(current, registry), "latin1");
+      mutateRegistry(registry);
       let result = run();
       assert.equal(result.status, 0, label + " migration failed: " + result.stderr);
-      const migrated = readFileSync(path, "latin1");
-      assert.equal(migrated, text, label + " migration must produce the checked candidate byte-for-byte");
+      if (split) assert.deepEqual(readTree(dirname(path)), original, label + " migration must produce the checked candidate byte-for-byte");
+      else {
+        const migrated = readFileSync(path, "latin1");
+        assert.equal(migrated, text, label + " migration must produce the checked candidate byte-for-byte");
+      }
+      const migrated = split ? readTree(dirname(path)) : readFileSync(path, "latin1");
       result = run();
       assert.equal(result.status, 0, label + " second application failed: " + result.stderr);
-      assert.equal(readFileSync(path, "latin1"), migrated, label + " migration must be idempotent");
+      if (split) assert.deepEqual(readTree(dirname(path)), migrated, label + " migration must be idempotent");
+      else assert.equal(readFileSync(path, "latin1"), migrated, label + " migration must be idempotent");
     }
-    const unknown = text.replace(current, current.replace('"maxRequestImages"', '"futureImageBudget"'));
-    writeFileSync(path, unknown, "latin1");
+    const unknown = mutateRegistry(current.replace('"maxRequestImages"', '"futureImageBudget"'));
+    const rejected = split ? readTree(dirname(path)) : unknown;
     const result = run();
     assert.notEqual(result.status, 0, "unknown proxy registry must be rejected");
     assert.match(result.stderr, /image budget config keys/);
-    assert.equal(readFileSync(path, "latin1"), unknown, "a rejected proxy registry must remain unchanged");
+    if (split) assert.deepEqual(readTree(dirname(path)), rejected, "a rejected proxy registry must remain unchanged");
+    else assert.equal(readFileSync(path, "latin1"), unknown, "a rejected proxy registry must remain unchanged");
     console.log("  OK proxy image budget registry upgrades the original form, is idempotent and rejects unknown forms");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -404,7 +437,7 @@ const assertLoopAdapterErrors = (text) => {
 
 // The real candidate classes do the framing and lifecycle work. The only
 // substitutes here are the HTTP base object, peer socket and receive budget.
-const assertResponsesWsSink = (text) => {
+const assertResponsesWsSink = (text, sinkSource = text) => {
   const output = classSource(text, "ResponsesWsOutput");
   const response = classSource(text, "ResponsesWsResponse");
   const predicates = [...new Set([...output.matchAll(/\b(object\d*)\(/g), ...response.matchAll(/\b(object\d*)\(/g)].map(match => match[1]))];
@@ -422,7 +455,7 @@ const assertResponsesWsSink = (text) => {
   const context = { Buffer, TextDecoder, Uint8Array, limitsReceiveBytes: () => 1024 * 1024,
     [httpName]: { ServerResponse: ServerResponseStub } };
   for (const name of socketNames) context[name] = { OPEN: 1 };
-  const { Sink, createResponsesAdapter } = runInNewContext(names.map(name => functionSource(text, name)).join("\n") +
+  const { Sink, createResponsesAdapter } = runInNewContext(names.map(name => functionSource(predicates.includes(name) ? sinkSource : text, name)).join("\n") +
     "\n" + output + ";\n" + response + ";\n({ Sink: ResponsesWsResponse, createResponsesAdapter });", context);
   const fixture = (readyState = 1) => {
     const peer = { readyState, bufferedAmount: 0, frames: [], closes: [],
@@ -520,9 +553,19 @@ const assertResponsesWsSink = (text) => {
 };
 
 export const assertDistUpstreamUx = (distPath) => {
-  const text = readFileSync(distPath, "latin1");
+  // The official split build keeps the config registry in a shared chunk. Read
+  // the entry and its chunks as one text so index-only reads do not report an
+  // empty registry, matching check-views and check-fork-wire.
+  const sourceFiles = [distPath];
+  const chunkDir = join(dirname(distPath), "chunks");
+  try {
+    sourceFiles.push(...readdirSync(chunkDir).filter((name) => name.endsWith(".js")).sort().map((name) => join(chunkDir, name)));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const text = sourceFiles.map((file) => readFileSync(file, "latin1")).join("\n");
   const config = assertImageConfigKeys(text, "proxy");
-  assertProxyConfigMigration(text, config);
+  assertProxyConfigMigration(distPath, text, config);
   expectAbsent(text, [
     "CIRCUIT_OPEN_AFTER", "circuitProbeCooldownMs", "MAX_CIRCUITS",
     "upstreamCircuitBlockReason", "upstreamCircuitLastFailureKind",
@@ -543,13 +586,220 @@ export const assertDistUpstreamUx = (distPath) => {
   assertFailureResponses(text);
   assertStreamResponses(text);
   assertLoopAdapterErrors(text);
-  assertResponsesWsSink(text);
+  const sinkSource = sourceFiles.map(file => readFileSync(file, "latin1")).find(source => /ResponsesWsResponse\s*=\s*class\b/.test(source));
+  assert(sinkSource, "the split build must carry its real WS response sink");
+  assertResponsesWsSink(text, sinkSource);
 };
 
-export const assertClientUpstreamUx = (clientPath) => {
+export const assertClientUpstreamUx = async (clientPath) => {
   const text = readFileSync(clientPath, "utf8");
   expectAbsent(text, BANNER_MARKERS, "client bundle");
-  expectPresent(text, ["连接 bili 失败"], "client bundle");
+  expectPresent(text, ["连接 bili 失败", "renderContextView", "ContextWebview", "contextViewPresent", '"conversation.view"'], "client bundle");
+  expectPresent(text, [
+    '"ctx_compatibility": "兼容性说明"', '"ctx_compatibility": "Compatibility"',
+    "建议使用 DSH 0.2.3-alpha.4", "Recommended: DSH 0.2.3-alpha.4",
+    "DSH 0.2.3-alpha.2 和 0.2.3-alpha.4", "not necessarily incompatible",
+    "不代表本定制构建获得官方验证", "not this customized build",
+    "插件不会因 DSH 版本阻止安装", "Installation is not blocked by DSH version",
+    "https://www.dsh.so/zh/artifact/billion-context",
+    ...DSH_COMPATIBILITY_NOTICE_MARKERS,
+    "0.2.3-alpha.2", "0.2.3-alpha.4", "当前 DSH 版本 {version}", "DSH {version}",
+    "此提示不影响使用", "This notice does not block use", "我知道了", "I understand",
+  ], "client compatibility disclosure");
+  const compatibilityFunctions = ["normalizeDshRuntimeVersion", "isUpstreamVerifiedDshRuntimeVersion", "dshCompatibilityDismissalKey",
+    "wasDshCompatibilityDismissed", "dismissDshCompatibility"].map(name => functionSource(text, name)).join("\n") +
+    "\n[normalizeDshRuntimeVersion,isUpstreamVerifiedDshRuntimeVersion,dshCompatibilityDismissalKey,wasDshCompatibilityDismissed,dismissDshCompatibility];";
+  const compatibilityStorage = new Map();
+  const compatibilityApi = runInNewContext(compatibilityFunctions, {
+    UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS: Object.freeze(["0.2.3-alpha.2", "0.2.3-alpha.4"]),
+    DSH_COMPATIBILITY_POLICY_ID: "billion-context-0.1.219-2026-12-12",
+    localStorage: { getItem: key => compatibilityStorage.get(key) ?? null, setItem: (key, value) => compatibilityStorage.set(key, value) },
+  });
+  const [normalizeVersion, isUpstreamVerified, dismissalKey, wasDismissed, dismiss] = compatibilityApi;
+  assert.equal(normalizeVersion("0.2.3-alpha.4"), "0.2.3-alpha.4");
+  assert.equal(normalizeVersion("0.2.3-alpha.4\n"), null, "version values must not accept unexpected characters");
+  assert.equal(normalizeVersion(null), null, "a missing host version must stay unknown");
+  assert.equal(isUpstreamVerified("0.2.3-alpha.2"), true);
+  assert.equal(isUpstreamVerified("0.2.3-alpha.4"), true);
+  assert.equal(isUpstreamVerified("0.2.3-alpha.3"), false, "discrete official test records must not become a range");
+  assert.equal(isUpstreamVerified("0.2.3-alpha.4+local"), false, "only exact official versions are suppressions");
+  assert.notEqual(dismissalKey("0.2.3-alpha.3"), dismissalKey("0.2.3-alpha.5"), "dismissal is scoped to the exact DSH version");
+  assert.match(dismissalKey(null), /unknown$/);
+  assert.equal(wasDismissed("0.2.3-alpha.3"), false);
+  dismiss("0.2.3-alpha.3");
+  assert.equal(wasDismissed("0.2.3-alpha.3"), true);
+  assert.equal(wasDismissed("0.2.3-alpha.5"), false, "acknowledging one DSH version must not suppress another");
+  const compatibilityContextStart = text.indexOf("const contextPanel = () => (props) => {");
+  const compatibilityContextEnd = text.indexOf("const panel =", compatibilityContextStart);
+  const compatibilityPanel = text.slice(compatibilityContextStart, compatibilityContextEnd);
+  assert.match(compatibilityPanel, /fetch\(origin \+ "\/__bili\/plugin\/compatibility"/, "the panel must ask the current proxy for the host DSH version");
+  assert.match(compatibilityPanel, /\[origin, reloadTick\]/, "refreshing the context page must recheck the host version");
+  assert.match(compatibilityPanel, /role: "status"/, "the warning must not be a blocking modal");
+  assert.match(compatibilityPanel, /setCompatibilityNoticeDismissed\(true\)/, "the user must be able to dismiss the notice");
+  assert.equal(text.includes("} else if (framed) {"), true, "the original session detail route must remain available");
+  const contextStart = text.indexOf("const contextPanel = () => (props) => {");
+  const contextEnd = text.indexOf("const panel =", contextStart);
+  assert.ok(contextStart >= 0 && contextEnd > contextStart, "client context component boundaries must be present");
+  const contextPanel = text.slice(contextStart, contextEnd);
+  assert.doesNotMatch(contextPanel, /createElement\(\s*"iframe"/, "the detailed page must not use the blocked loopback iframe");
+  assert.match(contextPanel, /ContextWebview/, "the full session page must use the DSH leased webview");
+  assert.match(contextPanel, /"aria-expanded": compatibilityOpen/, "the compatibility explanation must be keyboard-accessible and collapsed by default");
+  assert.match(contextPanel, /setCompatibilityOpen\(\(value\) => !value\)/, "the compatibility explanation must be user-toggleable");
+  assert.match(contextPanel, /role: "note"/, "the compatibility explanation must be announced as a non-blocking note");
+  assert.match(contextPanel, /target: "_blank", rel: "noopener noreferrer"/, "the upstream evidence link must open safely outside the client view");
+  assert.match(contextPanel, /height: "var\(--dsh-conversation-viewport-height, calc\(100vh - 144px\)\)"/, "the context view must use the host's measured conversation viewport, not an auto-height intrinsic guest");
+  assert.match(contextPanel, /framed \? \{ display: "flex", flex: 1, width: "100%", minWidth: 0, minHeight: 0, overflow: "hidden" \}/, "the detailed-page slot must fill the available conversation width");
+  assert.match(contextPanel, /status\.viaFallback !== true \|\| status\.conversationId === hostSessionId/, "a fallback session must never display another conversation");
+  assert.match(contextPanel, /clearInterval\(timer\)/, "native status polling must be cleaned up when the tab unmounts");
+  assert.match(contextPanel, /cancelled = true/, "late status responses must be ignored after unmount");
+  assert.ok(contextPanel.indexOf('status.phase === "pre-first-request"') < contextPanel.indexOf('middle = hintP("ctx_stale")'), "first-request waiting must precede legacy-proxy fallback");
+  assert.ok(contextPanel.indexOf('middle = hintP("ctx_stale")') < contextPanel.indexOf('middle = hintP("ctx_nodata")'), "legacy and current no-data states must remain distinct");
+  assert.ok(contextPanel.includes("#/session/${encodeURIComponent(sessionId)}"), "the full official session route must receive the proxy session id");
+
+  const webviewSource = functionSource(text, "ContextWebview");
+  assert.match(webviewSource, /browser\.acquire\(workspaceKey\)/, "webview must obtain a DSH-issued lease for its own session partition");
+  assert.match(contextPanel, /workspaceKey: "bili-context-patch:session:" \+ sessionId/, "each DSH conversation must own a separate webview partition key");
+  assert.match(webviewSource, /browser\.release\(current\.lease\)/, "webview lease must be released");
+  assert.match(webviewSource, /flex: "1 1 0%", width: "100%", minWidth: 0, height: "100%", minHeight: 0/, "the webview guest must stretch within the measured slot instead of staying at its intrinsic 300×150 size");
+  assert.match(webviewSource, /ref: mountRef, style: \{ display: phase === "ready" \? "flex" : "none"/, "ready mount must lay out the native webview as a flex item");
+  assert.match(webviewSource, /flex: "1 1 auto", width: "100%", height: "100%", minWidth: 0, minHeight: 0/, "the native guest element must fill both axes");
+  assert.match(webviewSource, /data-sidebar-browser-frame/, "webview must carry the host-approved browser marker");
+  assert.match(webviewSource, /about:blank#" \+ next\.lease/, "webview must begin on the inert lease handshake page");
+
+  const reactNode = (type, props, ...children) => ({ type, props: props ?? {}, children });
+  const eventHandlers = new Map();
+  const calls = { acquired: [], released: [], loaded: [], opened: [], removed: 0, phases: [] };
+  const container = { child: null, replaceChildren(node) { this.child = node; } };
+  const guest = {
+    attrs: {}, style: {}, url: "",
+    setAttribute(name, value) { this.attrs[name] = value; },
+    addEventListener(name, callback) { eventHandlers.set(name, callback); },
+    loadURL(url) { calls.loaded.push(url); this.url = url; return Promise.resolve(); },
+    getURL() { return this.url; },
+    remove() { calls.removed += 1; },
+  };
+  let cleanup;
+  const bridge = {
+    acquire: async (workspace) => { calls.acquired.push(workspace); return { lease: "lease-test", partition: "persist:test" }; },
+    release: async (lease) => { calls.released.push(lease); },
+    onOpenRequested: (_lease, listener) => { calls.openListener = listener; return () => { calls.unsubscribed = true; }; },
+  };
+  const lifecycleContext = runInNewContext(webviewSource + "\nContextWebview;", {
+    dshDesktop: { protocolVersion: 1, browser: bridge },
+    URL,
+    document: { createElement: (tag) => { assert.equal(tag, "webview"); return guest; } },
+    import_react: {
+      createElement: reactNode,
+      useRef: () => ({ current: container }),
+      useState: (initial) => [initial, (value) => calls.phases.push(value)],
+      useEffect: (effect) => { cleanup = effect(); },
+    },
+    openExternal: (url) => calls.opened.push(url),
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  });
+  const webviewTree = lifecycleContext({ url: "http://127.0.0.1:18806/__bili/?embed=1#/session/session-test", workspaceKey: "bili-context-patch:session:session-test", fallback: null, loadingText: "loading", unavailableText: "unavailable" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(webviewTree.type, "div");
+  assert.equal(webviewTree.props.style.flex, "1 1 0%");
+  assert.equal(webviewTree.props.style.width, "100%");
+  assert.equal(webviewTree.props.style.minWidth, 0);
+  assert.equal(webviewTree.props.style.height, "100%");
+  assert.equal(webviewTree.props.style.minHeight, 0);
+  assert.deepEqual(calls.acquired, ["bili-context-patch:session:session-test"]);
+  assert.equal(container.child, guest);
+  assert.equal(guest.attrs["data-sidebar-browser-frame"], "webview");
+  assert.equal(guest.attrs.name, "lease-test");
+  assert.equal(guest.attrs.partition, "persist:test");
+  assert.equal(guest.attrs.src, "about:blank#lease-test");
+  assert.equal(guest.style.display, "flex", "Electron needs a flex host to stretch the inner frame beyond its intrinsic 150px height");
+  assert.equal(guest.style.flex, "1 1 auto");
+  assert.equal(guest.style.width, "100%");
+  assert.equal(guest.style.height, "100%");
+  assert.equal(guest.style.minWidth, 0);
+  assert.equal(guest.style.minHeight, 0);
+  calls.openListener("https://example.com/help");
+  assert.deepEqual(calls.opened, ["https://example.com/help"]);
+  eventHandlers.get("dom-ready")();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(calls.loaded, ["http://127.0.0.1:18806/__bili/?embed=1#/session/session-test"]);
+  eventHandlers.get("did-finish-load")();
+  assert.ok(calls.phases.includes("ready"), "the guest should reveal only after the detailed route finishes loading");
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(calls.removed, 1);
+  assert.deepEqual(calls.released, ["lease-test"]);
+  assert.equal(calls.unsubscribed, true);
+
+  const noApiPhases = [];
+  const noApiContext = runInNewContext(webviewSource + "\nContextWebview;", {
+    dshDesktop: { protocolVersion: 1 },
+    import_react: { createElement: reactNode, useRef: () => ({ current: container }),
+      useState: (initial) => [initial, (value) => noApiPhases.push(value)], useEffect: (effect) => effect() },
+    setTimeout: () => 1, clearTimeout: () => {},
+  });
+  noApiContext({ url: "http://127.0.0.1/__bili/#/session/session-test", workspaceKey: "bili-context-patch:session:session-test", fallback: "summary", loadingText: "loading", unavailableText: "unavailable" });
+  assert.deepEqual(noApiPhases, ["unavailable"], "hosts without an approved browser bridge must retain the summary fallback");
+
+  const failEvents = new Map();
+  const failPhases = [];
+  const failCalls = { released: [] };
+  const failContainer = { replaceChildren() {} };
+  const failGuest = {
+    style: {}, setAttribute() {}, addEventListener(name, callback) { failEvents.set(name, callback); },
+    loadURL() { return Promise.reject(new Error("blocked")); }, remove() {},
+  };
+  const failContext = runInNewContext(webviewSource + "\nContextWebview;", {
+    dshDesktop: { protocolVersion: 1, browser: {
+      acquire: async () => ({ lease: "lease-fail", partition: "persist:fail" }),
+      release: async (lease) => failCalls.released.push(lease),
+    } },
+    URL,
+    document: { createElement: () => failGuest },
+    import_react: { createElement: reactNode, useRef: () => ({ current: failContainer }),
+      useState: (initial) => [initial, (value) => failPhases.push(value)], useEffect: (effect) => { failCalls.cleanup = effect(); } },
+    setTimeout: () => 2, clearTimeout: () => {},
+  });
+  failContext({ url: "http://127.0.0.1/__bili/#/session/session-test", workspaceKey: "bili-context-patch:session:session-test", fallback: "summary", loadingText: "loading", unavailableText: "unavailable" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  failEvents.get("dom-ready")();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(failPhases, ["unavailable"], "a rejected detailed-page navigation must reveal the summary fallback");
+  assert.deepEqual(failCalls.released, ["lease-fail"], "a failed detailed-page navigation must release its host lease");
+  failCalls.cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(failCalls.released, ["lease-fail"], "failure followed by unmount must not release a lease twice");
+
+  const parseStatus = runInNewContext(functionSource(text, "parseCtxStatus") + "\nparseCtxStatus;", {});
+  const view = { sentTotal: 1234, growth: 25, limit: 8192, categories: [{ key: "text", tokens: 900, pct: 73 }], anchor: { tokens: 1100, kind: "usage" }, folds: [], switches: [] };
+  const parsedCurrent = parseStatus({ ok: true, panel: "ready", contextView: view });
+  assert.equal(parsedCurrent.contextView.sentTotal, 1234, "current context status must preserve the native view payload");
+  assert.equal(parsedCurrent.contextViewPresent, true);
+  const parsedOld = parseStatus({ ok: true, panel: "legacy" });
+  assert.equal(parsedOld.contextViewPresent, false, "a legacy proxy must be distinguishable from a current no-data response");
+  const parsedEmpty = parseStatus({ ok: true, contextView: null });
+  assert.equal(parsedEmpty.contextViewPresent, true, "an explicit no-data response must not be confused with a legacy proxy");
+
+  const nativeContext = runInNewContext(functionSource(text, "renderContextView") + "\nrenderContextView;", {
+    import_react: { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) },
+  });
+  const card = nativeContext(view, key => ({ sent: "sent", anchor: "anchor", events: "events", empty: "empty", limit: "limit", growth: "growth" }[key] ?? key), "zh");
+  assert.equal(card.type, "div");
+  assert.match(card.children[0].children[0].children[0], /1.2k tokens/);
+  assert.equal(card.children[2].children[0][0].props.title, "对话文本: 900 (73%)");
+  const exactThousand = nativeContext({ sentTotal: 1000, categories: [], folds: [], switches: [] }, key => key, "en");
+  assert.equal(exactThousand.children[0].children[0].children[0], "1k tokens", "compact token labels must not retain a spurious decimal zero");
+  const emptyCard = nativeContext({ sentTotal: 0, categories: [], folds: [], switches: [] }, key => key, "en");
+  assert.match(emptyCard.children.at(-1).children[0], /No compression or switch events yet/);
+  const oddKeys = nativeContext({ sentTotal: 1, categories: [{ key: "toString", tokens: 1, pct: 100 }], folds: [], switches: [{ dim: "toString", at: 1, to: "unknown" }] }, key => key, "en");
+  assert.equal(oddKeys.type, "div", "unrecognized server category and event labels must render safely");
+  assert.equal(oddKeys.children[3].children[1].children[0], "toString", "inherited object keys must not become React children");
+  const partialNative = text.replace('contextViewPresent: Object.prototype.hasOwnProperty.call(o, "contextView"),', "");
+  assert.throws(() => patchBiliClientBundle(partialNative), /partial patch detected/);
+  const partialGuest = text.replace("function ContextWebview({ url, workspaceKey, fallback, loadingText, unavailableText })", "function BrokenContextWebview({ url, workspaceKey, fallback, loadingText, unavailableText })");
+  assert.throws(() => patchBiliClientBundle(partialGuest), /partial patch detected/);
+  const clippedGuest = text.replace('Object.assign(element.style, { display: "flex"', 'Object.assign(element.style, { display: "block"');
+  assert.throws(() => patchBiliClientBundle(clippedGuest), /partial patch detected/, "do not classify a clipped guest as already patched");
   assert.equal(patchBiliClientBundle(text).text, text, "published client is not the fully patched, idempotent result");
   // Derive the negative cases from the candidate, including a lone poll route
   // that the former two-marker 'already removed' test silently accepted.
@@ -585,11 +835,55 @@ export const assertClientUpstreamUx = (clientPath) => {
   assert.equal(button.type, "button"); assert.equal(button.props.title, detail);
   assert.equal(button.children[0], "复制"); button.props.onClick(); assert.equal(copied, 1);
   assert.equal(render(t, detail, true, () => {}).children[2].children[0], "已复制");
-  console.log("  OK the client removes every banner/poll surface, rejects partial patches and keeps copyable diagnostics");
+  console.log("  OK the client removes the banner, fills the DSH conversation viewport with the full leased session route, falls back safely, and rejects partial patches");
 };
 
 export const assertAgentUpstreamUx = (agentPath) => {
-  const text = readFileSync(agentPath, "utf8");
+  const entryText = readFileSync(agentPath, "utf8");
+  const distDir = dirname(dirname(agentPath));
+  if (existsSync(join(distDir, "chunks"))) {
+    const chunkFiles = readdirSync(join(distDir, "chunks"), { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith(".js"))
+      .map(entry => join(distDir, "chunks", entry.name));
+    const compatibilityFiles = chunkFiles.filter(file => readFileSync(file, "utf8").includes("__biliGetDshRuntimeVersion"));
+    assert.equal(compatibilityFiles.length, 1, "the shared proxy must have exactly one runtime-version endpoint");
+    const compatibilitySource = readFileSync(compatibilityFiles[0], "utf8");
+    expectPresent(compatibilitySource, [...DSH_COMPATIBILITY_RUNTIME_MARKERS,
+      '"node_modules", "@deepseek-ai", "dsh", "package.json"',
+      '"access-control-allow-origin"', '"/__bili/plugin/status"'], "DSH compatibility endpoint");
+    assert.equal(patchDshCompatibilityRuntime(compatibilitySource).text, compatibilitySource,
+      "the DSH version endpoint patch must be byte-stable and idempotent");
+    assert.throws(() => patchDshCompatibilityRuntime(compatibilitySource.replace(DSH_COMPATIBILITY_RUNTIME_MARKERS[1], "// incomplete runtime helper")),
+      /partial or duplicate patch markers/);
+
+    const finder = runInNewContext(functionSource(compatibilitySource, "__biliFindDshRuntimeVersion") + "\n__biliFindDshRuntimeVersion;", {
+      __biliDshVersionFs: { readFileSync }, __biliDshVersionPath: path,
+    });
+    const fixtureRoot = mkdtempSync(join(tmpdir(), "bili-dsh-runtime-version-"));
+    try {
+      const packageFile = join(fixtureRoot, "node_modules", "@deepseek-ai", "dsh", "package.json");
+      mkdirSync(dirname(packageFile), { recursive: true });
+      writeFileSync(packageFile, JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.2.3-alpha.4" }));
+      const pluginChunkDir = join(fixtureRoot, "node_modules", "bili-context-patch", "dist", "chunks");
+      mkdirSync(pluginChunkDir, { recursive: true });
+      assert.equal(finder(pluginChunkDir), "0.2.3-alpha.4", "host detection must walk up to the exact DSH runtime package");
+      writeFileSync(packageFile, JSON.stringify({ name: "@deepseek-ai/dsh", version: "" }));
+      assert.equal(finder(pluginChunkDir), null, "malformed DSH metadata must fail closed to unknown");
+    } finally { rmSync(fixtureRoot, { recursive: true, force: true }); }
+
+    const sender = runInNewContext(functionSource(compatibilitySource, "__biliSendDshCompatibility") + "\n__biliSendDshCompatibility;", {
+      __biliGetDshRuntimeVersion: () => "0.2.3-alpha.4", JSON,
+    });
+    let sent;
+    sender({ writeHead: (status, headers) => { sent = { status, headers }; }, end: body => { sent.body = body; } }, "http://dsh.example");
+    assert.equal(sent.status, 200);
+    assert.equal(sent.headers["access-control-allow-origin"], "http://dsh.example");
+    assert.deepEqual(JSON.parse(sent.body), { dshRuntimeVersion: "0.2.3-alpha.4" });
+    console.log("  OK the context panel can read the exact DSH kernel version and uses the upstream exact-version list without blocking use");
+  }
+  const text = existsSync(join(distDir, "chunks"))
+    ? readBiliBuild(join(distDir, "index.js"), "utf8") + "\n" + entryText
+    : entryText;
   const config = assertImageConfigKeys(text, "native agent");
   const previous = text.replace(config.initializer,
     "KNOWN_TOP_LEVEL_KEYS=new Set(" + JSON.stringify(config.keys.filter(key => !IMAGE_CONFIG_KEYS.includes(key))) + ")");
@@ -653,12 +947,12 @@ export const assertAgentUpstreamUx = (agentPath) => {
 // patched agent. Skipping them when the caller omits a path is how a standalone
 // run used to print "passed" while covering the proxy alone, so the paths are
 // required: the CLI defaults them to this checkout, and callers pass the build.
-export const assertUpstreamUx = (distPath, clientPath, agentPath) => {
+export const assertUpstreamUx = async (distPath, clientPath, agentPath) => {
   assert(distPath !== undefined, "the proxy bundle path is required");
   assert(clientPath !== undefined, "the merged client path is required: pass lib/client.js");
   assert(agentPath !== undefined, "the native agent path is required: pass dist/agent/dsh-native.js");
   assertDistUpstreamUx(distPath);
-  assertClientUpstreamUx(clientPath);
+  await assertClientUpstreamUx(clientPath);
   assertAgentUpstreamUx(agentPath);
 };
 
@@ -671,7 +965,7 @@ if (process.argv[1] !== void 0 && process.argv[1].endsWith("check-upstream-ux.mj
   const agent = process.argv[4] === "-" ? undefined : process.argv[4] ?? join(here, "vendor", "billion-context", "dist", "agent", "dsh-native.js");
   assertDistUpstreamUx(dist);
   if (client === undefined) console.log("  note: client half not requested; check-wrapper validates the built lib/client.js");
-  else assertClientUpstreamUx(client);
+  else await assertClientUpstreamUx(client);
   if (agent === undefined) console.log("  note: native agent half not requested; install.mjs validates the staged agent");
   else assertAgentUpstreamUx(agent);
   console.log("upstream ux checks passed");

@@ -16,6 +16,7 @@ import { startGateway } from "./fixtures/e2e-mock/gateway.mjs";
 import { LocalWebSocket } from "./fixtures/e2e-mock/websocket.mjs";
 import { seedLegacyState, database, readKv, assertLegacyUnchanged } from "./fixtures/e2e-mock/storage.mjs";
 import { imageUrl } from "./fixtures/e2e-mock/images.mjs";
+import { readBiliBuild } from "./read-bili-build.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const arguments_ = process.argv.slice(2);
@@ -34,7 +35,7 @@ for (let i = 0; i < arguments_.length; i++) {
 assert([nativeOnly, storageOnly, forkOnly].filter(Boolean).length <= 1, "choose at most one E2E subset");
 const entry = statSync(bili).isDirectory() ? join(bili, "dist/index.js") : bili;
 const pkg = dirname(dirname(entry));
-const candidate = readFileSync(entry, "utf8");
+const candidate = readBiliBuild(entry, "utf8");
 const nudgeCompressionWrapper = readFileSync(join(repo, "patches/nudge-compress-wrapper.block.js"), "utf8").trimEnd();
 assert(candidate.includes(nudgeCompressionWrapper), "candidate must contain the tested one-compression-per-nudge wrapper");
 const candidateHash = createHash("sha256").update(candidate).digest("hex");
@@ -1320,7 +1321,7 @@ try {
   // every capability instead of counting the skips and exiting green.
   assert.deepEqual(skipped.map(entry => entry.name), [], "every E2E capability must be exercised, not skipped");
   assert.deepEqual(gateway.errors, []);
-  assert.equal(createHash("sha256").update(readFileSync(entry)).digest("hex"), candidateHash, "candidate index changed during the E2E run");
+  assert.equal(createHash("sha256").update(readBiliBuild(entry, "utf8")).digest("hex"), candidateHash, "candidate build changed during the E2E run");
   if (nativeHash) assert.equal(createHash("sha256").update(readFileSync(nativeEntry)).digest("hex"), nativeHash, "candidate native bundle changed during the E2E run");
   assert(!existsSync(egressLog) || readFileSync(egressLog, "utf8") === "", "external egress was attempted; test guard withheld it");
   console.log(`e2e mock ${nativeOnly ? "native-only " : storageOnly ? "storage-only " : ""}checks passed (${checks.length}); skipped=${skipped.length}; gateway HTTP=${gateway.http.length} WS=${gateway.ws.length}`);

@@ -48,7 +48,8 @@ export async function assertResponsesWsLocalErrors(source) {
   };
   for (const name of peerSocketNames) setSymbol(name, { OPEN: 1 });
   setSymbol(upstreamSocketName, RefusingSocket); setSymbol(httpName, http);
-  const functions = names.map(name => uniqueBlockSpan(source, name, "function " + name + "(", { expression: true }).block).join("\n");
+  const owner = source.split("\n/* __bili_build_file_boundary__ */\n").find(part => part.includes("var ResponsesWsSession=class{")) ?? source;
+  const functions = names.map(name => uniqueBlockSpan(predicates.includes(name) ? owner : source, name, "function " + name + "(", { expression: true }).block).join("\n");
   const api = runInNewContext(functions + "\n" + classText +
     ";\n({Session:ResponsesWsSession,errorFrame});", context);
   const active = new Set();

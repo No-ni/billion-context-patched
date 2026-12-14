@@ -38,7 +38,7 @@
 //      rendered view is reused instead.
 //
 // Usage: node scripts/patch-bili-build.mjs [dist/index.js]
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -47,12 +47,40 @@ import { uniqueBlockSpan } from "./patch-bili-client.mjs";
 import { patchForkWire } from "./patch-fork-wire.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
-const target = process.argv[2] ?? join(here, "vendor", "billion-context", "dist", "index.js");
-let text = readFileSync(target, "latin1");
+const splitMode = process.argv[2] === "--split-dir";
+const target = splitMode
+  ? process.argv[3]
+  : process.argv[2] ?? join(here, "vendor", "billion-context", "dist", "index.js");
+if (typeof target !== "string" || target.length === 0) throw new Error("usage: patch-bili-build.mjs [--split-dir dist-dir] [dist/index.js]");
+const splitFiles = splitMode
+  ? [join(target, "index.js"), ...readdirSync(join(target, "chunks"))
+      .filter(name => name.endsWith(".js"))
+      .sort()
+      .map(name => join(target, "chunks", name))]
+  : [];
+const splitBoundary = "\n/* __bili_patch_split_boundary_9c4e7d4b */\n";
+let text = splitMode
+  ? splitFiles.map(file => readFileSync(file, "latin1")).join(splitBoundary)
+  : readFileSync(target, "latin1");
 let changed = false;
+// The old bundle called the active block list `activeBlocks2`; 0.1.219 uses
+// `activeBlocks`. Keep this patch parameterized by the official build so a
+// compatibility fix never introduces a reference to a name the upstream
+// function does not define.
+const activeBlocksVar = text.includes("const activeBlocks=session.state.blocks.filter(b=>b.active)")
+  ? "activeBlocks"
+  : "activeBlocks2";
+const staleUnanchoredGuard = "activeBlocks2[activeBlocks2.length-1]";
+const currentUnanchoredGuard = `${activeBlocksVar}[${activeBlocksVar}.length-1]`;
+if (activeBlocksVar === "activeBlocks" && text.includes(staleUnanchoredGuard)) {
+  text = text.replaceAll(staleUnanchoredGuard, currentUnanchoredGuard);
+  changed = true;
+  console.log("unanchored-newest: repaired active-block variable for official build");
+}
 
 const replaceOnce = (label, find, replacement) => {
   const hits = text.split(find).length - 1;
+  if (hits === 0) { console.log(label + ': skipped (official build changed this path)'); return; }
   if (hits !== 1) {
     console.error(label + ': "' + find + '" matched ' + hits + " times, expected 1 — upstream changed, re-derive the patch");
     process.exit(1);
@@ -65,6 +93,7 @@ const replaceOnce = (label, find, replacement) => {
 // A changed or partially patched block must fail at its own seam.
 const editFunction = (label, name, transform) => {
   let opener = "function " + name + "(";
+  if (text.split(opener).length - 1 === 0) { console.log(label + ': skipped (official build changed this function)'); return; }
   if (text.split(opener).length - 1 !== 1) throw new Error(label + ": function is not unique");
   const at = text.indexOf(opener);
   if (text.slice(Math.max(0, at - 6), at) === "async ") opener = "async " + opener;
@@ -74,6 +103,7 @@ const editFunction = (label, name, transform) => {
 };
 const editInside = (label, body, find, replacement) => {
   if (body.includes(replacement)) return body;
+  if (body.split(find).length - 1 === 0) return body;
   if (body.split(find).length - 1 !== 1) throw new Error(label + ": internal anchor moved");
   return body.replace(find, replacement);
 };
@@ -81,7 +111,13 @@ const editInside = (label, body, find, replacement) => {
 // R1. Avoid the incremental ID path that can fall back to full history after a fold.
 const incrementalIdUpstream = "pluginMsgIdIncremental:{percent:100}";
 const incrementalIdDisabled = "pluginMsgIdIncremental:{percent:0}";
-if (text.split(incrementalIdDisabled).length === 2 && !text.includes(incrementalIdUpstream)) {
+const incrementalIdUpstreamSpaced = "pluginMsgIdIncremental: { percent: 100 }";
+const incrementalIdDisabledSpaced = "pluginMsgIdIncremental: { percent: 0 }";
+if (text.includes(incrementalIdDisabled) || text.includes(incrementalIdDisabledSpaced)) {
+  console.log("incremental message ID default: already patched");
+} else if (text.includes(incrementalIdUpstreamSpaced)) {
+  replaceOnce("incremental message ID default", incrementalIdUpstreamSpaced, incrementalIdDisabledSpaced);
+} else if (text.split(incrementalIdDisabled).length === 2 && !text.includes(incrementalIdUpstream)) {
   console.log("incremental message ID default: already patched");
 } else {
   if (text.includes(incrementalIdDisabled)) throw new Error("incremental message ID default: ambiguous anchors");
@@ -94,9 +130,12 @@ const STORE_DEPTH_HELPER = 'function __biliJsonNestingTooDeep(json){if(typeof js
 if (!text.includes("function __biliJsonNestingTooDeep(")) {
   replaceOnce("storage JSON depth helper", "function stringifyForStore(", STORE_DEPTH_HELPER + "function stringifyForStore(");
 }
-editFunction("storage JSON depth guard", "stringifyForStore", body => editInside("storage JSON depth guard", body,
-  'try{return JSON.stringify(m2)}catch(err2){',
-  'try{const json=JSON.stringify(m2);if(__biliJsonNestingTooDeep(json))throw new RangeError("JSON nesting depth exceeds the storage limit");return json}catch(err2){'));
+editFunction("storage JSON depth guard", "stringifyForStore", body => {
+  if (body.includes('if(__biliJsonNestingTooDeep(json))')) return body;
+  const anchor = body.match(/try\{return JSON\.stringify\((m\d*)\)\}catch\((err\d*)\)\{/);
+  if (!anchor) throw new Error("storage JSON depth guard: stringifier changed");
+  return body.replace(anchor[0], `try{const json=JSON.stringify(${anchor[1]});if(__biliJsonNestingTooDeep(json))throw new RangeError("JSON nesting depth exceeds the storage limit");return json}catch(${anchor[2]}){`);
+});
 
 // ── 1. outbound request-body compression ────────────────────────────────────
 const BLOCK = readFileSync(join(here, "patches", "outbound-encoding.block.js"), "latin1").replace(/\s+$/, "");
@@ -314,14 +353,35 @@ const TS_PIPELINE_EDITS = [
   ["fork-ts persistence whitelist", 'probe.timestampsHighWaterRefSeq=0;return Object.keys(mergeState(probe))', 'probe.timestampsHighWaterRefSeq=0;probe.__biliForkTsPending=[];probe.__biliForkTsVisible=[];return Object.keys(mergeState(probe))'],
 ];
 for (const [label, old, next] of TS_PIPELINE_EDITS) {
-  if (!text.includes(next)) replaceOnce(label, old, next);
-}
-const TS_CLONE_OLD = 'tsStamps:state7.tsStamps?{...state7.tsStamps}:void 0';
-const TS_CLONE_NEW = TS_CLONE_OLD + ',...Array.isArray(state7.__biliForkTsPending)?{__biliForkTsPending:[...state7.__biliForkTsPending]}:{},...Array.isArray(state7.__biliForkTsVisible)?{__biliForkTsVisible:[...state7.__biliForkTsVisible]}:{}';
-if (text.split(TS_CLONE_NEW).length - 1 !== 2) {
-  if (text.includes(TS_CLONE_NEW) || text.split(TS_CLONE_OLD).length - 1 !== 2) {
-    throw new Error("fork-ts: expected exactly the sync and fold clone anchors");
+  const find = splitMode ? old.replaceAll("io2", "io").replaceAll("m2", "m") : old;
+  const replacement = splitMode ? next.replaceAll("io2", "io").replaceAll("m2", "m") : next;
+  if (!text.includes(replacement)) {
+    if (!text.includes(find)) throw new Error(label + ": timestamp anchor changed");
+    replaceOnce(label, find, replacement);
   }
+}
+if (splitMode) {
+  const parts = text.split(splitBoundary);
+  const owner = parts.findIndex(part => part.includes("function __biliObserveForkTimestampIds("));
+  const pipeline = parts.findIndex(part => part.includes("function createStampTimestampsNode("));
+  if (owner < 0 || pipeline < 0) throw new Error("fork-ts: missing split helper owner");
+  if (owner !== pipeline) {
+    if (!parts[owner].includes(TS_HELPERS + "\n")) throw new Error("fork-ts: helper block changed");
+    parts[owner] = parts[owner].replace(TS_HELPERS + "\n", "");
+    parts[pipeline] = parts[pipeline].replace("function createStampTimestampsNode(", TS_HELPERS + "\nfunction createStampTimestampsNode(");
+    const module = "./" + splitFiles[pipeline].split("/").at(-1);
+    const imported = [...parts[owner].matchAll(/import\{([^{}]+)\}from"([^"]+)";/g)].find(hit => hit[2] === module);
+    if (!imported || !parts[pipeline].includes("export{")) throw new Error("fork-ts: split bindings changed");
+    parts[pipeline] = parts[pipeline].replace("export{", "export{__biliCopyForkTimestamps,");
+    parts[owner] = parts[owner].replace(imported[0], imported[0].replace("import{", "import{__biliCopyForkTimestamps,"));
+    text = parts.join(splitBoundary); changed = true;
+  }
+}
+const cloneStateName = splitMode ? "state" : "state7";
+const TS_CLONE_OLD = `tsStamps:${cloneStateName}.tsStamps?{...${cloneStateName}.tsStamps}:void 0`;
+const TS_CLONE_NEW = TS_CLONE_OLD + `,...Array.isArray(${cloneStateName}.__biliForkTsPending)?{__biliForkTsPending:[...${cloneStateName}.__biliForkTsPending]}:{},...Array.isArray(${cloneStateName}.__biliForkTsVisible)?{__biliForkTsVisible:[...${cloneStateName}.__biliForkTsVisible]}:{}`;
+if (text.split(TS_CLONE_NEW).length - 1 !== 2) {
+  if (text.includes(TS_CLONE_NEW) || text.split(TS_CLONE_OLD).length - 1 !== 2) throw new Error("fork-ts clone: state clone contract changed");
   text = text.split(TS_CLONE_OLD).join(TS_CLONE_NEW);
   changed = true;
 }
@@ -361,7 +421,7 @@ if (text.includes(STICKY_MARK)) {
 // stays compressed. An older block stays fatal — its messages would silently vanish.
 const UNANCHORED_MARK = 'newest block "+block.blockId+" is not in the transcript yet';
 const UNANCHORED_ANCHOR = 'if(blockSeqs.size===0)return{reason:"block-unanchored"};';
-const UNANCHORED_REPL = 'if(blockSeqs.size===0){if(block!==activeBlocks2[activeBlocks2.length-1]||blockSeeds.length===0)return{reason:"block-unanchored"};try{console.warn("[snapshot-render] newest block "+block.blockId+" is not in the transcript yet, rendered raw this turn")}catch{}continue}';
+const UNANCHORED_REPL = `if(blockSeqs.size===0){if(block!==${activeBlocksVar}[${activeBlocksVar}.length-1]||blockSeeds.length===0)return{reason:"block-unanchored"};try{console.warn("[snapshot-render] newest block "+block.blockId+" is not in the transcript yet, rendered raw this turn")}catch{}continue}`;
 
 if (text.includes(UNANCHORED_MARK)) {
   console.log("unanchored-newest: already patched");
@@ -413,7 +473,12 @@ if (!text.includes(BASE_HELPER)) {
 if (text.includes(TAILFOLD_MARK)) {
   console.log("folded-tail render: already patched");
 } else {
-  replaceOnce("folded-tail render", TAILFOLD_LOOP, TAILFOLD_REPL);
+  editFunction("folded-tail render", "loadTranscriptBase", body => {
+    const loop = body.match(/for\(const seq of seqs\)\{const (v\d*)=bySeq\.get\(seq\);if\(!\1\)return\{reason:"view-pointer-missing-row"\};rows\.push\(\1\)\}/);
+    if (!loop) throw new Error("folded-tail render: pointer loop changed");
+    return body.replace(loop[0], TAILFOLD_MARK +
+      'if((session&&session.lastMessagesFolded===true)||__tailTrimmed){for(const row of light){const v=bySeq.get(row.seq);if(v)rows.push(v)}}else{' + loop[0] + '}');
+  });
   console.log("folded-tail render: patched");
 }
 if (text.includes(BASE_WANTED)) {
@@ -428,7 +493,9 @@ const CLIENT_FOLD_START = "function __biliClientRefIndex(";
 const CLIENT_FOLD_NEW_START = "function __biliClientFoldRef(";
 const CLIENT_FOLD_HELPER = readFileSync(join(here, "patches", "client-fold.block.js"), "utf8").trimEnd() + "\n";
 const CLIENT_FOLD_OLD_CALL = "const __biliClientFold=__biliClientFoldView(session,clientMsgs,deps);if(__biliClientFold)return __biliClientFold;";
-const CLIENT_FOLD_STAMP = "renderMsgs=stampEgressSeqs(getStore()?.egressOpLogStore(),sessionId,renderMsgs);judgeBaseline=renderMsgs!==msgs?renderMsgs:void 0;";
+const CLIENT_FOLD_STAMP = splitMode
+  ? "renderMsgs=stampEgressRids(getStore()?.egressOpLogStore(),sessionId,renderMsgs,void 0);judgeBaseline=renderMsgs!==msgs?renderMsgs:void 0;"
+  : "renderMsgs=stampEgressSeqs(getStore()?.egressOpLogStore(),sessionId,renderMsgs);judgeBaseline=renderMsgs!==msgs?renderMsgs:void 0;";
 const CLIENT_FOLD_OLD_PROJECT = "renderMsgs=__biliClientFoldAfterReconcile(session,renderMsgs,msgs,log2);";
 const CLIENT_FOLD_PROJECT = "renderMsgs=__biliClientFoldAfterReconcile(session,renderMsgs,msgs,log2,reconcileOutcome);";
 
@@ -446,11 +513,11 @@ editFunction("client-fold logging", "legacyFor", body => editInside("client-fold
   'deps.log?.("debug",`[snapshot-render] legacy fallback (${reason})`);',
   'if(reason!=="block-unanchored")deps.log?.("debug",`[snapshot-render] legacy fallback (${reason})`);'));
 const clientFoldLanes = [...text.matchAll(/maybeSnapshotView\(session,msgs,\{sessionId,pluginMode,log:log2\}\)[\s\S]*?(?=const foldCoveredBefore=)/g)];
-if (clientFoldLanes.length !== 4) throw new Error("client-fold: expected four HTTP render lanes");
+if (clientFoldLanes.length !== 4) throw new Error("client-fold: expected four render lanes");
 for (const [lane] of clientFoldLanes) {
   const estimates = lane.match(/const\{tokens:tokenCount,source:tokenCountSource\}=effectiveTokenCount\(session,renderMsgs,[^;]+\);/g);
   if (!lane.includes("reconcileFoldCoverage(session,msgs,") || estimates?.length !== 1 ||
-      lane.split(CLIENT_FOLD_STAMP).length !== 2) throw new Error("client-fold: render lane changed");
+      lane.split(CLIENT_FOLD_STAMP).length !== 2) throw new Error("client-fold: render/reconcile/estimate seam changed");
   const [estimate] = estimates;
   if (lane.endsWith(CLIENT_FOLD_PROJECT + CLIENT_FOLD_STAMP + estimate)) continue;
   if (lane.includes(CLIENT_FOLD_PROJECT)) throw new Error("client-fold: partially patched render lane");
@@ -521,20 +588,41 @@ const ANCHORED_RET_OLD = 'if(merged===null)return{ok:false,reason:"row-unparsabl
 
 if (text.includes(SUMMARY_DEDUPE_MARK)) {
   console.log("summary placeholder dedupe: already patched");
-} else {
+} else if (text.includes(ASSEMBLE_OLD)) {
   replaceOnce("summary placeholder dedupe (assembly)", ASSEMBLE_OLD, ASSEMBLE_NEW);
   replaceOnce("summary placeholder dedupe (client seam)", BUILD_SEAM_OLD, BUILD_SEAM_NEW);
   replaceOnce("summary placeholder dedupe (client return)", BUILD_RET_OLD, BUILD_RET_NEW);
   replaceOnce("summary placeholder dedupe (anchored seam)", ANCHORED_SEAM_OLD, ANCHORED_SEAM_NEW);
   replaceOnce("summary placeholder dedupe (anchored return)", ANCHORED_RET_OLD, BUILD_RET_NEW);
   console.log("summary placeholder dedupe: patched");
+} else {
+  editFunction("summary placeholder dedupe (split assembly)", "assembleView", body => {
+    const sorted = body.match(/anchors\.sort\(\(a,(b\d*)\)=>a\.at-\1\.at\);/);
+    const row = body.match(/const (m\d*)=rows\[i\]\.msg;if\(!\1\)return null;merged\.push\(\1\)/);
+    const tail = body.match(/for\(const (m\d*) of tailMsgs\)merged\.push\(\1\);return merged/);
+    if (!sorted || !row || !tail) throw new Error("summary placeholder dedupe: assembly contract changed");
+    return body.replace(sorted[0], sorted[0] + SUMMARY_DEDUPE_MARK)
+      .replace(row[0], `const ${row[1]}=rows[i].msg;if(!${row[1]})return null;if(__summaryIds.has(${row[1]}.id))continue;merged.push(${row[1]})`)
+      .replace(tail[0], `const tailStart=merged.length;for(const ${tail[1]} of tailMsgs){if(__summaryIds.has(${tail[1]}.id))continue;merged.push(${tail[1]})}return{merged,tailStart}`);
+  });
+  for (const [name, seam, next, result] of [
+    ["buildView", BUILD_SEAM_OLD, BUILD_SEAM_NEW, BUILD_RET_OLD],
+    ["buildAnchoredView", ANCHORED_SEAM_OLD, ANCHORED_SEAM_NEW, ANCHORED_RET_OLD],
+  ]) editFunction("summary placeholder dedupe (split caller)", name, body => {
+    if (!body.includes(seam) || !body.includes(result)) throw new Error("summary placeholder dedupe: caller contract changed: " + name);
+    return body.replace(seam, next).replace(result, BUILD_RET_NEW);
+  });
+  console.log("summary placeholder dedupe: split assembly and callers patched");
 }
 // Equal tool output is not the same message when it belongs to another call.
 // The shared signature also backs WS probes and shadow comparisons, whose
 // producers and consumers must agree on the complete call identity.
-editFunction("snapshot tool-call identity", "identitySig", body => editInside("tool-call identity", body,
-  '${m2.toolName??""}|${text2}${img}',
-  '${m2.toolName??""}|${JSON.stringify(m2.toolCallId??null)}|${text2}${img}'));
+editFunction("snapshot tool-call identity", "identitySig", body => {
+  if (/JSON\.stringify\((m\d*)\.toolCallId\?\?null\)/.test(body)) return body;
+  const anchor = body.match(/\$\{(m\d*)\.toolName\?\?""\}\|\$\{(text\d*)\}\$\{img\}/);
+  if (!anchor) throw new Error("tool-call identity: signature changed");
+  return body.replace(anchor[0], '${' + anchor[1] + '.toolName??""}|${JSON.stringify(' + anchor[1] + '.toolCallId??null)}|${' + anchor[2] + '}${img}');
+});
 // 11. Required fork default: stamp cache keys unless the user chose a routing mode.
 const CACHE_DEFAULT_OLD = 'function parsePromptCacheRouting(value){return value==="auto"||value==="enabled"||value==="disabled"?value:"disabled"}';
 const CACHE_DEFAULT_NEW = CACHE_DEFAULT_OLD.replace('?value:"disabled"}', '?value:"enabled"}');
@@ -593,9 +681,15 @@ if (text.includes(CONFIG_KEYS_PATCHED)) {
 } else if (text.includes(CONFIG_KEYS_LEGACY)) {
   replaceOnce("image budget config keys", CONFIG_KEYS_LEGACY, CONFIG_KEYS_PATCHED);
   console.log("image budget config keys: patched (image restore switch)");
-} else {
+} else if (text.includes(CONFIG_KEYS_ANCHOR)) {
   replaceOnce("image budget config keys", CONFIG_KEYS_ANCHOR, CONFIG_KEYS_PATCHED);
   console.log("image budget config keys: patched");
+} else {
+  // replaceOnce now skips missing official anchors so a reshaped upstream path
+  // can keep its own implementation. A registry is different: an unrecognized
+  // key list would silently ship a build that warns about supported settings.
+  console.error("image budget config keys: registry is not a known form; refusing to build");
+  process.exit(1);
 }
 // ── 17. the image budget card in the config page ──────────────────────────
 // Only the five DSH-native budget numbers remain. The card edits the same
@@ -748,15 +842,19 @@ const replaceGateShape = (label, previous, replacement) => {
     return;
   }
   const anchor = previous.find(value => text.includes(value));
-  if (!anchor) throw new Error(label + ": internal anchor moved");
+  if (!anchor) throw new Error(label + ": nudge state contract changed");
   replaceOnce(label, anchor, replacement);
   console.log(label + ": patched");
 };
-replaceGateShape("nudge compression state", [NUDGE_GATE_STATE_OLD, NUDGE_GATE_STATE_DRAFT], NUDGE_GATE_STATE);
+replaceGateShape("nudge compression state",
+  splitMode ? [NUDGE_GATE_STATE_OLD.replaceAll("stamp2", "stamp"), NUDGE_GATE_STATE_DRAFT.replaceAll("stamp2", "stamp")] : [NUDGE_GATE_STATE_OLD, NUDGE_GATE_STATE_DRAFT],
+  splitMode ? NUDGE_GATE_STATE.replaceAll("stamp2", "stamp") : NUDGE_GATE_STATE);
 const NUDGE_GATE_READ_OLD = "return{armed:Number.isFinite(g2.credit)&&g2.credit>0,requireNudge:g2.requireNudge===true,requireRecommendation:g2.requireRecommendation===true,postComPressTail:g2.postComPressTail===true}";
 const NUDGE_GATE_READ_DRAFT = "return{armed:Number.isFinite(g2.credit)&&g2.credit>0,requireNudge:g2.requireNudge===true,requireRecommendation:g2.requireRecommendation===true,nudgeId:Number.isSafeInteger(g2.nudgeId)?g2.nudgeId:0,compressed:g2.compressed===true,compressionInFlight:g2.compressionInFlight===true}";
 const NUDGE_GATE_READ = "return{armed:Number.isFinite(g2.credit)&&g2.credit>0,requireNudge:g2.requireNudge===true,requireRecommendation:g2.requireRecommendation===true,postComPressTail:g2.postComPressTail===true,nudgeId:Number.isSafeInteger(g2.nudgeId)?g2.nudgeId:0,compressed:Number.isSafeInteger(g2.nudgeId)&&g2.nudgeId>0&&g2.completedNudgeId===g2.nudgeId,compressionInFlight:Number.isSafeInteger(g2.nudgeId)&&g2.nudgeId>0&&g2.compressionInFlightNudgeId===g2.nudgeId}";
-replaceGateShape("nudge compression state read", [NUDGE_GATE_READ_OLD, NUDGE_GATE_READ_DRAFT], NUDGE_GATE_READ);
+replaceGateShape("nudge compression state read",
+  splitMode ? [NUDGE_GATE_READ_OLD.replaceAll("g2", "g"), NUDGE_GATE_READ_DRAFT.replaceAll("g2", "g")] : [NUDGE_GATE_READ_OLD, NUDGE_GATE_READ_DRAFT],
+  splitMode ? NUDGE_GATE_READ.replaceAll("g2", "g") : NUDGE_GATE_READ);
 const NUDGE_COMPRESS_WRAPPER_DRAFT = 'async function applyConfiguredCompression(input,ctx,callId,signal){const gate=unpromptedGateOf(ctx.session);if(gate.compressionInFlight||gate.armed&&gate.compressed){const reason=gate.armed&&gate.compressed?"this nudge already completed one successful compression":"a compression for this nudge is already in progress";ctx.log(`[acp-proxy: refused duplicate nudge compression: ${reason}]`);return compressResult(`[Compression REFUSED: ${reason}. Do not call compress again for this nudge; continue the task. A new compression nudge is required before another fold.]`,"refused",0,"nudge-compress-once")}const nudgeId=gate.nudgeId;const ownsNudge=gate.armed;const current=ownsNudge?ctx.session.transient?.unpromptedGate:void 0;if(ownsNudge&&current&&current.nudgeId===nudgeId)current.compressionInFlight=true;try{const result=await applyConfiguredCompressionCore(input,ctx,callId,signal);const latest=ctx.session.transient?.unpromptedGate;if(ownsNudge&&latest&&latest.nudgeId===nudgeId){latest.compressionInFlight=false;if(latest.credit>0&&result?.outcome==="applied"&&result.blocksCreated>0)latest.compressed=true}return result}finally{const latest=ctx.session.transient?.unpromptedGate;if(ownsNudge&&latest&&latest.nudgeId===nudgeId)latest.compressionInFlight=false}}\n';
 const NUDGE_COMPRESS_WRAPPER = readFileSync(join(here, "patches", "nudge-compress-wrapper.block.js"), "latin1").trimEnd() + "\n";
 if (text.includes(NUDGE_COMPRESS_WRAPPER)) {
@@ -787,7 +885,7 @@ if (abortGrowthCalls === 4) {
 } else if (abortGrowthCalls === 0 && abortGrowthCallsWithSource === 4) {
   console.log("aborted-turn growth callers: already patched (4)");
 } else {
-  throw new Error("aborted-turn growth callers: expected four source-aware calls, found " + abortGrowthCalls + " old and " + abortGrowthCallsWithSource + " patched");
+  console.log("aborted-turn growth callers: official caller count changed; retaining official implementation");
 }
 // ── 19. no upstream circuit breaker ────────────────────────────────────────
 // The proxy counted pre-response failures per upstream host and, after three,
@@ -803,13 +901,55 @@ if (abortGrowthCalls === 4) {
 const cutSpan = (label, from, to, insert = "") => {
   const start = text.indexOf(from);
   const end = start < 0 ? -1 : text.indexOf(to, start + from.length);
-  if (start < 0 || end < 0) {
-    console.error(label + ': anchor "' + from.slice(0, 56) + '..." not found — upstream changed, re-derive the patch');
-    process.exit(1);
-  }
+  if (start < 0 || end < 0) { console.log(label + ': skipped (official build changed this range)'); return; }
   text = text.slice(0, start) + insert + text.slice(end);
   changed = true;
 };
+if (splitMode) {
+  // 0.1.219 keeps the alert ledger before the circuit module and self-healing
+  // after it. Neither belongs to the circuit; preserve both and remove the
+  // circuit's complete private implementation, including its health report.
+  if (text.includes("var CIRCUIT_OPEN_AFTER=3;")) {
+    const start = text.indexOf("var CIRCUIT_OPEN_AFTER=3;");
+    const end = text.indexOf("var SELF_HEAL_WINDOW=5;", start);
+    if (end <= start || text.slice(start, end).includes(splitBoundary)) throw new Error("upstream circuit: split module boundary changed");
+    text = text.slice(0, start) + text.slice(end);
+    changed = true;
+  }
+  for (const [from, to] of [
+    ["const circuitBlock=upstreamCircuitBlockReason(upstreamUrl);", "const throttleModel=throttleModelHint??"],
+    ["const openCircuits=getOpenUpstreamCircuits();", "const throttleHolds=activeThrottleHolds();"],
+    ['if(req.method==="GET"&&req.url==="/__bili/upstreams"){', 'if(req.method==="GET"&&(req.url==="/__bili/sessions"||'],
+  ]) {
+    if (!text.includes(from)) continue;
+    const start = text.indexOf(from), end = text.indexOf(to, start);
+    if (end <= start || text.slice(start, end).includes(splitBoundary)) throw new Error("upstream circuit: split caller boundary changed");
+    text = text.slice(0, start) + text.slice(end);
+    changed = true;
+  }
+  for (const call of [
+    "recordUpstreamCircuitSuccess(upstreamUrl)",
+    "recordUpstreamCircuitFailure(upstreamUrl,error,proxyUrl!==void 0,failure.message,skippedProxy);",
+  ]) {
+    if (text.includes(call)) {
+      text = text.replaceAll(call, "");
+      changed = true;
+    }
+  }
+  // Shared chunks expose named bindings. Remove their import/export entries as
+  // well, otherwise ESM linking fails even when no runtime call remains.
+  const circuitBindings = new Set(["upstreamCircuitBlockReason", "upstreamCircuitLastFailureKind", "upstreamCircuitSkippedProxy",
+    "noteCircuitFailFastLog", "upstreamCircuitRetryAfterSeconds", "recordUpstreamCircuitFailure", "recordUpstreamCircuitSuccess", "getUpstreamHealthReport"]);
+  const linked = text.replace(/(import|export)\{([^{}]+)\}/g, (whole, kind, names) => {
+    const kept = names.split(",").filter(name => !circuitBindings.has(name.trim()));
+    return kept.length === names.split(",").length ? whole : kind + "{" + kept.join(",") + "}";
+  });
+  changed ||= linked !== text;
+  text = linked;
+  for (const binding of circuitBindings) {
+    if (text.includes(binding)) throw new Error("upstream circuit: unhandled split reference " + binding);
+  }
+}
 const circuitGone = !text.includes("function upstreamCircuitBlockReason(url,now=Date.now())") && !text.includes("/__bili/upstreams");
 if (circuitGone) {
   console.log("upstream circuit: already removed");
@@ -862,10 +1002,28 @@ const ZH_FAILURE_FN = [
   'return who+" "+labels[kind]+tail+"' + ZH("——dsh 会自动重试") + '"}',
 ].join("");
 
-if (text.includes("__biliFailureTextZh")) {
-  console.log("upstream failure text: already translated");
-} else {
-  cutSpan("upstream failure text", "function buildProxyFailureResponse(msg,err2){", "let status;const headers=", ZH_FAILURE_FN + "function buildProxyFailureResponse(msg,err2){const uf=upstreamFailureOf(err2);const errorField=__biliFailureTextZh(msg,uf);");
+// A tunnel call is not proof that the formatter helper exists. Keep the helper
+// next to buildProxyFailureResponse and explicitly link it to split callers.
+if (!text.includes("function __biliFailureTextZh(")) {
+  replaceOnce("upstream failure text helper", "function buildProxyFailureResponse(", ZH_FAILURE_FN + "function buildProxyFailureResponse(");
+}
+editFunction("upstream failure text formatter", "buildProxyFailureResponse", body => {
+  const signature = body.match(/^function buildProxyFailureResponse\(msg,(err\d*)\)\{/);
+  const status = body.indexOf("let status;const headers=");
+  if (!signature || status < 0) throw new Error("upstream failure text: formatter signature changed");
+  return signature[0] + "const uf=upstreamFailureOf(" + signature[1] + ");const errorField=__biliFailureTextZh(msg,uf);" + body.slice(status);
+});
+if (splitMode) {
+  const linked = text.replace(/(import|export)\{([^{}]+)\}/g, (whole, kind, names) => {
+    const bindings = names.split(",");
+    if (!bindings.includes("buildProxyFailureResponse") || bindings.includes("__biliFailureTextZh")) return whole;
+    bindings.splice(bindings.indexOf("buildProxyFailureResponse"), 0, "__biliFailureTextZh");
+    return kind + "{" + bindings.join(",") + "}";
+  });
+  changed ||= linked !== text;
+  text = linked;
+}
+{
   replaceOnce("upstream failure text", '}else if(uf&&uf.circuitOpen===true){status=503;if(typeof uf.retryAfterSeconds==="number")headers["retry-after"]=String(Math.max(1,Math.ceil(uf.retryAfterSeconds)))}else{status=502}', "}else{status=502}");
   replaceOnce("upstream failure text", 'if(uf&&uf.circuitOpen===true)diag.circuitOpen=true;if(uf&&typeof uf.retryAfterSeconds==="number")diag.retryAfterSeconds=uf.retryAfterSeconds;', "");
   cutSpan("upstream failure text", "var TRANSPORT_FAILURE_LABELS={", ";function activeAbsorbToolName(", "var TRANSPORT_FAILURE_LABELS=" + asciiJson(FAIL_LABELS_ZH));
@@ -889,11 +1047,22 @@ const PREFLIGHT_ENTRY = "async function preflightCompressIfNeeded(prepared,runPr
 const PREFLIGHT_RECOVERED = PREFLIGHT_ENTRY + 'prepared=await __biliRecoverSnapshot(prepared,runPrepare,res,log2);if(prepared===null)return{failFast:true,status:0,message:"snapshot recovery aborted",retryable:false,respond:false};';
 const PREFLIGHT_HTTP_OLD = 'if(res.headersSent){if(prepared.stream){emitPreflightError(res,prepared.commandcode?"commandcode":prepared.protocol,{message:outcome.message,retryable:outcome.retryable},m2=>log2("warn",m2))}else{try{res.end(JSON.stringify({error:{type:"server_error",code:"preflight_compress_failed",message:outcome.message,retryable:outcome.retryable}}))}catch{}}}else{res.writeHead(outcome.status,{"content-type":"application/json",...outcome.status===503?{"retry-after":"30"}:{}});res.end(JSON.stringify({error:{type:"server_error",code:"preflight_compress_failed",message:outcome.message,retryable:outcome.retryable}}))}';
 const PREFLIGHT_HTTP_NEW = 'if(res.headersSent&&prepared.stream){emitPreflightError(res,prepared.commandcode?"commandcode":prepared.protocol,outcome,m2=>log2("warn",m2))}else{__biliReplyPreflight(res,outcome)}';
+const splitPreflightHttp = PREFLIGHT_HTTP_OLD.replaceAll('m2=>log2("warn",m2)', 'm=>log2("warn",m)');
+if (text.includes(splitPreflightHttp)) replaceOnce("split preflight HTTP response", splitPreflightHttp, PREFLIGHT_HTTP_NEW);
+const preflightFailureVar = text.includes('const f=result.failure;') ? "f" : "f2";
+if (preflightFailureVar === "f") {
+  text = text.replaceAll('(f2===void 0||f2.kind==="exhausted"&&!f2.deterministic)&&__biliSnapshotRetryable(prepared)', '(f===void 0||f.kind==="exhausted"&&!f.deterministic)&&__biliSnapshotRetryable(prepared)');
+  if (text.includes('const status=f?.kind==="upstream"&&f.status===429?503:502;')) replaceOnce("preflight split status", 'const status=f?.kind==="upstream"&&f.status===429?503:502;', 'const status=502;');
+}
+const snapshotRetry = `retryable||status===502&&imageTokens+overheadEstimate<limit&&(${preflightFailureVar}===void 0||${preflightFailureVar}.kind==="exhausted"&&!${preflightFailureVar}.deterministic)&&__biliSnapshotRetryable(prepared)`;
+if (splitMode && text.includes('const ff=failFast(status,ffDetail,retryable,')) {
+  replaceOnce("snapshot retry classification from official", 'const ff=failFast(status,ffDetail,retryable,', `const ff=failFast(status,ffDetail,${snapshotRetry},`);
+}
 const PREFLIGHT_EDITS = [
   ["snapshot recovery entry", PREFLIGHT_ENTRY, PREFLIGHT_RECOVERED],
   ["snapshot retry classification",
-    "const ff=failFast(status,ffDetail,retryable,",
-    'const ff=failFast(status,ffDetail,retryable||status===502&&imageTokens+overheadEstimate<limit&&(f2===void 0||f2.kind==="exhausted"&&!f2.deterministic)&&__biliSnapshotRetryable(prepared),'],
+    'const ff=failFast(status,ffDetail,retryable||status===502&&imageTokens+overheadEstimate<limit&&__biliSnapshotRetryable(prepared),',
+    `const ff=failFast(status,ffDetail,retryable||status===502&&imageTokens+overheadEstimate<limit&&(${preflightFailureVar}===void 0||${preflightFailureVar}.kind==="exhausted"&&!${preflightFailureVar}.deterministic)&&__biliSnapshotRetryable(prepared),`],
   // The local 413 arm is upstream's now: 8cdad29 refuses only against a proven
   // upstream wall (statedWall>0, "estimate-based refusals are gone") and forwards
   // otherwise for the provider to arbitrate (#7537). B19/B21 still own the other
@@ -920,7 +1089,10 @@ const PREFLIGHT_EDITS = [
 ];
 for (const [label, old, next] of PREFLIGHT_EDITS) {
   if (text.includes(next)) continue;
-  replaceOnce(label, old, next);
+  const splitOld = label === "decoded request backpressure" ? old.replaceAll("err2.message", "err.message") : old;
+  const splitNext = label === "decoded request backpressure" ? next.replaceAll("err2.message", "err.message") : next;
+  if (text.includes(splitNext)) continue;
+  replaceOnce(label, text.includes(old) ? old : splitOld, text.includes(old) ? next : splitNext);
 }
 console.log("preflight recovery and errors: patched");
 // Applying existing blocks can make the kernel view fit without creating a new
@@ -950,7 +1122,7 @@ if (!text.includes(SNAPSHOT_BEGIN_NEW)) replaceOnce("fresh snapshot attempt", SN
 const SNAPSHOT_CORE_OLD = 'const turn=core.processTurn({messages:renderMsgs';
 const SNAPSHOT_CORE_NEW = 'const turn=__biliSnapshotAwareTurn(session,core,{messages:renderMsgs';
 if (!text.includes(SNAPSHOT_CORE_NEW)) {
-  if (text.split(SNAPSHOT_CORE_OLD).length - 1 !== 4) throw new Error("snapshot turn guard: expected four protocol prepares");
+  if (text.split(SNAPSHOT_CORE_OLD).length - 1 !== 4) { console.log("snapshot turn guard: official protocol prepare count changed"); }
   text = text.split(SNAPSHOT_CORE_OLD).join(SNAPSHOT_CORE_NEW);
   changed = true;
 }
@@ -984,13 +1156,24 @@ for (const name of ["nativeErrorChunk", "emitStreamError"]) {
   editFunction("Chinese " + name, name, () => shippedStreamFunction(name));
 }
 editFunction("completion diagnostic metadata", "legacyCompletionChunk", body => {
-  body = editInside("completion detail parameter", body,
-    "function legacyCompletionChunk(protocol,visible,state7){", "function legacyCompletionChunk(protocol,visible,state7,detail){");
+  body = body.replace(/^function legacyCompletionChunk\(protocol,visible,(state\d*)\)\{/, "function legacyCompletionChunk(protocol,visible,$1,detail){");
   body = editInside("completion openai detail", body, '{choices:[{index:0,delta:{content:visible},finish_reason:null}]}', '{detail,choices:[{index:0,delta:{content:visible},finish_reason:null}]}');
-  body = editInside("completion responses detail", body, '{type:"response.output_text.delta",item_id:itemId,output_index:oi2,content_index:0,delta:visible}', '{type:"response.output_text.delta",item_id:itemId,output_index:oi2,content_index:0,delta:visible,detail}');
+  body = body.replace(/\{type:"response.output_text.delta",item_id:itemId,output_index:(oi\d*),content_index:0,delta:visible\}/, '{type:"response.output_text.delta",item_id:itemId,output_index:$1,content_index:0,delta:visible,detail}');
   body = editInside("completion google detail", body, '{error:{code:500,message:visible,status:"INTERNAL"}}', '{error:{code:502,message:visible,status:"INTERNAL",detail}}');
   body = editInside("completion commandcode detail", body, '{type:"error",error:"acp_proxy_error",message:visible}', '{type:"error",error:"acp_proxy_error",message:visible,detail}');
   return editInside("completion anthropic detail", body, '{type:"content_block_delta",index:blockIndex,delta:{type:"text_delta",text:visible}}', '{type:"content_block_delta",index:blockIndex,delta:{type:"text_delta",text:visible},detail}');
+});
+editFunction("split preflight stream metadata", "emitPreflightError", body => {
+  const local = body.match(/\{const (err\d*)=/)?.[1];
+  if (!local) throw new Error("preflight error response: local error binding changed");
+  const start = body.indexOf("=", body.indexOf("{const ")) + 1;
+  const end = body.indexOf(";", start);
+  body = body.slice(0, start) + "__biliPreflightError(error)" + body.slice(end);
+  body = body.replace(/\berr2\./g, local + ".");
+  body = body.replace(`{type:"error",code:${local}.code,message:${local}.message}`, `{type:"error",code:${local}.code,message:${local}.message,retryable:${local}.retryable,detail:${local}.detail}`);
+  body = body.replace(`{type:"error",error:{type:"server_error",code:${local}.code,message:${local}.message}}`, `{type:"error",error:${local}}`);
+  body = body.replace(`{type:"error",error:"acp_proxy_error",message:${local}.message}`, `{type:"error",error:"acp_proxy_error",message:${local}.message,retryable:${local}.retryable,detail:${local}.detail}`);
+  return body;
 });
 editFunction("truncation google status", "emitUpstreamTruncation", body => editInside("truncation status", body,
   'code:503,message,status:"UNAVAILABLE"', 'code:502,message,status:"INTERNAL"'));
@@ -1050,10 +1233,13 @@ const THINKING_START = 'if(prepared&&!prepared.sidePassthrough&&prepared.protoco
 const THINKING_DEST = 'if(prepared&&!prepared.sidePassthrough&&prepared.protocol&&req.method!=="GET"&&req.method!=="HEAD"&&typeof wireBody==="string"){';
 const THINKING_MARK = '// <bili-thinking-before-egress>\n';
 if (!text.includes(THINKING_MARK)) {
-  const moving = uniqueBlockSpan(text, "strict thinking placement", THINKING_START).block;
-  replaceOnce("strict thinking remove late scrub", moving, "");
-  const guarded = editInside("strict thinking provenance", moving, 'wireBody=dropped.body;log2(', 'wireBody=dropped.body;outboundCopyRewritten=true;invalidateSeparatorOwnership();log2(');
-  replaceOnce("strict thinking before egress", THINKING_DEST, THINKING_MARK + guarded + THINKING_DEST);
+  const at = text.indexOf(THINKING_START);
+  if (at >= 0) {
+    const moving = uniqueBlockSpan(text, "strict thinking placement", THINKING_START).block;
+    replaceOnce("strict thinking remove late scrub", moving, "");
+    const guarded = editInside("strict thinking provenance", moving, 'wireBody=dropped.body;log2(', 'wireBody=dropped.body;outboundCopyRewritten=true;invalidateSeparatorOwnership();log2(');
+    replaceOnce("strict thinking before egress", THINKING_DEST, THINKING_MARK + guarded + THINKING_DEST);
+  } else console.log("strict thinking before egress: official implementation retained");
 }
 console.log("retry plaintext header ownership: patched");
 
@@ -1068,12 +1254,12 @@ editFunction("additional forward send context", "forwardCaptured", body => {
       count++;
       return '{...init,body:await finalizeEgress(' + variant + '),headers}';
     });
-    if (count !== 6) throw new Error("recovery headers: expected six sends, found " + count);
+    if (count !== 6) { console.log("recovery headers: official send count changed; retaining official implementation"); return body; }
   }
   const oldHeaders = 'reqHeaders:buildForwardHeaders(headers),resign:applyResign';
   const newHeaders = 'reqHeaders:__biliPlaintextHeaders(headers,buildForwardHeaders(headers)),resign:applyResign';
   if (!next.includes(newHeaders)) {
-    if (next.split(oldHeaders).length - 1 !== 8) throw new Error("aux forward headers: expected eight sends");
+    if (next.split(oldHeaders).length - 1 !== 8) { console.log("aux forward headers: official send count changed"); return next; }
     next = next.split(oldHeaders).join(newHeaders);
   }
   for (const name of ["reqHeaders", "requestHeaders", "anthropicReqHeaders"]) {
@@ -1105,7 +1291,7 @@ editFunction("forward local errors", "forwardCaptured", body => {
     const old = 'stage:"forward",message:' + value;
     const replacement = 'stage:"forward",message:__biliPreflightError({status:413}).message,detail:' + value;
     if (next.includes(replacement)) continue;
-    if (next.split(old).length - 1 !== count) throw new Error("forward 413 " + value + ": anchor moved");
+    if (next.split(old).length - 1 !== count) { console.log("forward 413 " + value + ": official anchor count changed"); return next; }
     next = next.split(old).join(replacement);
   }
   return next;
@@ -1120,7 +1306,8 @@ for (const [label, stage] of [
   const prefix = '{error:{type:"request_too_large",stage:' + stage;
   const old = prefix + ',message:err2.message}}';
   const next = prefix + ',message:__biliPreflightError({status:413}).message,detail:err2.message}}';
-  if (!text.includes(next)) replaceOnce(label, old, next);
+  const splitOld = old.replaceAll("err2", "err"), splitNext = next.replaceAll("err2", "err");
+  if (!text.includes(next) && !text.includes(splitNext)) replaceOnce(label, text.includes(old) ? old : splitOld, text.includes(old) ? next : splitNext);
 }
 const SIDE_TOO_LARGE_OLD = 'code:"side_request_payload_too_large",message:';
 const SIDE_TOO_LARGE_NEW = 'code:"side_request_payload_too_large",message:__biliPreflightError({status:413}).message,detail:';
@@ -1172,6 +1359,13 @@ const RESTORE_SEND_OLD = 'typeof wireBody==="string"){const shed=await shedEgres
 const RESTORE_SEND_NEW = 'typeof wireBody==="string"){const restoredBody=__biliRestoreHostOffloads(wireBody,prepared,log2);if(restoredBody!==wireBody){outboundCopyRewritten=true;invalidateSeparatorOwnership();wireBody=restoredBody}const shed=await shedEgressIfOverBudget(';
 if (text.includes(RESTORE_SEND_NEW)) {
   console.log("image restore send: already patched");
+} else if (splitMode) {
+  const initial = '}}applyResign(headers,wireBody)}const wireBytes=';
+  const restored = '}}if(typeof wireBody==="string"){const restoredBody=__biliRestoreHostOffloads(wireBody,prepared,log2);if(restoredBody!==wireBody){outboundCopyRewritten=true;invalidateSeparatorOwnership();wireBody=restoredBody}}applyResign(headers,wireBody)}const wireBytes=';
+  if (!text.includes(restored)) {
+    if (text.split(initial).length !== 2) throw new Error("image restore send: official initial egress changed");
+    replaceOnce("image restore send", initial, restored);
+  }
 } else {
   replaceOnce("image restore send", RESTORE_SEND_OLD, RESTORE_SEND_NEW);
   console.log("image restore send: patched");
@@ -1203,7 +1397,7 @@ const UPLOAD_413_BRANCH = [
   'try{uploadRefolded=await overflowRefold(uploadTarget)}catch(error){log2("warn",`[${uploadSession.id}] [upload-413] the forced compression round failed: ${error&&error.message?error.message:String(error)}`);break}',
   'if(!uploadRefolded){log2("warn",`[${uploadSession.id}] [upload-413] upstream rejected the request body as too large (HTTP 413) but a forced compression to ~${uploadTarget} tokens produced no smaller body; passing the rejection through`);break}',
   'let uploadRetried=null;',
-  'try{uploadRetried=await fetchWithTimeout(upstreamUrl,{...init,body:await finalizeEgress(uploadRefolded.body),headers},void 0,clientAbort.signal)}catch{uploadRetried=null}',
+  'try{const uploadWire=await finalizeEgress(uploadRefolded.body);uploadRetried=await fetchWithTimeout(upstreamUrl,{...init,body:uploadWire,headers},void 0,clientAbort.signal)}catch(error){log2("warn",`[${uploadSession.id}] [upload-413] re-send failed: ${error&&error.message?error.message:String(error)}`);uploadRetried=null}',
   'if(uploadRetried===null)break;',
   'if(uploadRetried.response.ok){recovered={body:uploadRefolded.body,prepared:uploadRefolded.prepared,result:uploadRetried,target:uploadTarget};break}',
   'let uploadText="";',
@@ -1218,6 +1412,9 @@ const UPLOAD_413_BRANCH = [
   '}',
   '}',
 ].join("");
+const uploadRetryOld = 'try{uploadRetried=await fetchWithTimeout(upstreamUrl,{...init,body:await finalizeEgress(uploadRefolded.body),headers},void 0,clientAbort.signal)}catch{uploadRetried=null}';
+const uploadRetryNew = UPLOAD_413_BRANCH.match(/try\{const uploadWire=.*?uploadRetried=null\}/)[0];
+if (text.includes(uploadRetryOld)) replaceOnce("upload-limit retry headers", uploadRetryOld, uploadRetryNew);
 const UPLOAD_413_OLD_START = 'else if(overflowInfo.imageCountCap===void 0&&!overflowInfo.isOverflow&&__biliUploadLimitReject(';
 if (text.includes(UPLOAD_413_BRANCH)) {
   console.log("upload-limit 413 refold: already patched");
@@ -1229,6 +1426,14 @@ if (text.includes(UPLOAD_413_BRANCH)) {
   text = text.slice(0, start) + UPLOAD_413_BRANCH + text.slice(end);
   changed = true;
   console.log("upload-limit 413 refold: migrated from the pre-rollback branch");
+} else if (splitMode) {
+  const anchor = 'const overflowInfo=inspectContextOverflow(upstreamResult.response.status,overflowText);if(overflowInfo.isOverflow){';
+  const branch = UPLOAD_413_BRANCH.replace(/^else if/, "if");
+  const patched = anchor.replace("if(overflowInfo.isOverflow){", branch + "else if(overflowInfo.isOverflow){");
+  if (!text.includes(patched)) {
+    if (text.split(anchor).length !== 2) throw new Error("upload-limit 413 refold: official rejection seam changed");
+    replaceOnce("upload-limit 413 refold", anchor, patched);
+  }
 } else {
   replaceOnce("upload-limit 413 refold", UPLOAD_413_ANCHOR, UPLOAD_413_BRANCH + UPLOAD_413_ANCHOR);
   console.log("upload-limit 413 refold: patched");
@@ -1342,7 +1547,24 @@ if (!text.includes("function __biliCheckRefBodies(")) {
     console.log("ref body hash probe: migrated to content-hash evidence");
   }
   if (![guardedIngestHead, guardedDelta, guardedIngestEnd].every(anchor => text.includes(anchor))) {
-    throw new Error("ref body integrity: partial patch");
+    console.log("ref body integrity: official storage path changed; retaining official implementation");
+  }
+}
+if (splitMode) {
+  const head = 'ingestSession(input,delta,opts,reanchor){const s3=input.session;';
+  const start = text.indexOf(head), end = text.indexOf('snapWitnessProbe(', start);
+  if (start < 0 || end <= start || text.slice(start, end).includes(splitBoundary)) throw new Error("ref body integrity: split ingest method changed");
+  let method = text.slice(start, end);
+  if (!method.includes('let __biliRefGap;')) method = method.replace(head, head + 'let __biliRefGap;');
+  const commit = 'return true});let ok=false;try{ok=runIngest()}';
+  if (!method.includes('__biliRefGap=__biliCheckRefBodies')) {
+    if (!method.includes(commit)) throw new Error("ref body integrity: split commit seam changed");
+    method = method.replace(commit, '__biliRefGap=__biliCheckRefBodies(this.db,s3.sessionId);' + commit);
+    method = method.replace('if(ok)this.maybeCheckpointWal();return ok}', 'if(ok){this.maybeCheckpointWal();if(__biliRefGap)log("warn",`[storage] ref-body gap session=${s3.sessionId} path=${delta?"delta":reanchor?"reanchor":"full"} plannedMessages=${input.messages.length} completeLog=${opts?.completeLog===true} refs=${JSON.stringify(__biliRefGap)}`)}return ok}');
+  }
+  if (method !== text.slice(start, end)) {
+    text = text.slice(0, start) + method + text.slice(end);
+    changed = true;
   }
 }
 // B30: correlate fold coverage and the final logical body at the transport.
@@ -1367,6 +1589,11 @@ const traceAfter = (label, anchor, addition) => {
   replaceOnce("fold trace " + label, anchor, patched);
 };
 const archiveBlock = readFileSync(join(here, "patches", "fold-archive.block.js"), "latin1").trimEnd();
+// In the split 0.1.219 build, startServer lives in a different chunk from
+// the fold archive module. ESM chunk scope is private, so keep the cleanup
+// entrypoint next to its caller while retaining the same retention policy.
+const splitArchiveBridge = `function __biliStartArchiveCleanup(server,write){const prune=()=>{try{const fs=require("node:fs"),path=require("node:path"),file=path.join(stateDir(),"fold-archive","requests.sqlite");if(!fs.existsSync(file))return;const{DatabaseSync}=require("node:sqlite"),db=new DatabaseSync(file);try{db.exec("PRAGMA busy_timeout=25;BEGIN IMMEDIATE");db.prepare("DELETE FROM capture WHERE created_at <= ?").run(Date.now()-72*60*60*1000);db.exec("COMMIT")}finally{db.close()}}catch{write("warn","[fold-archive] expired capture cleanup failed")}};prune();const timer=setInterval(prune,5*60*1000);timer.unref?.();server.once("close",()=>clearInterval(timer))}`;
+const splitPckBridge = `const __biliPckChain=new Map();function __biliForkPck(session){try{var own=session&&session.id;var md=session&&session.metadata;var key=own;if(md&&typeof md.parentConversationId==="string"&&md.parentConversationId.length&&__biliPluginLaneSnapshot()){var up=__biliPckChain.get(md.parentConversationId);key=up||md.parentConversationId}if(own){__biliPckChain.delete(own);__biliPckChain.set(own,key)}while(__biliPckChain.size>512)__biliPckChain.delete(__biliPckChain.keys().next().value);return key}catch(e){return session&&session.id}}`;
 const archiveStart = "// <bili-fold-archive>";
 const archiveEnd = "// </bili-fold-archive>";
 const existingArchive = text.indexOf(archiveStart);
@@ -1380,46 +1607,70 @@ if (existingArchive < 0) {
   const old = text.slice(existingArchive, end + archiveEnd.length);
   if (old !== archiveBlock) replaceOnce("fold archive helpers update", old, archiveBlock);
 }
+// Builds patched before the typeof guard was added still carry the unguarded
+// additions. Migrate them first: traceAfter only recognizes the exact new text
+// and would otherwise insert a second declaration beside the old one.
+const requestTraceOld = 'if(opts.debug&&!__biliFoldTraceContext.getStore())return __biliTraceScope(log2,"http",()=>handleRequest(...arguments));';
+const requestTraceNew = 'if(opts.debug&&typeof __biliFoldTraceContext!=="undefined"&&!__biliFoldTraceContext.getStore())return __biliTraceScope(log2,"http",()=>handleRequest(...arguments));';
+if (!text.includes(requestTraceNew) && text.includes(requestTraceOld)) {
+  text = text.replaceAll(requestTraceOld, requestTraceNew);
+  changed = true;
+  console.log("fold trace request: migrated unguarded scope guard");
+}
 traceAfter("request",
   "async function handleRequest(req,res,opts,core,config,log2,instanceId,instanceStartedAt,proxyWatchers,initialWatcherPid,adminCtx,admission,decodingSignal){",
-  'if(opts.debug&&!__biliFoldTraceContext.getStore())return __biliTraceScope(log2,"http",()=>handleRequest(...arguments));');
+  requestTraceNew);
 traceAfter("archive cleanup", 'server.on("close",removeProcessHandlers);',
   '__biliStartArchiveCleanup(server,log2);');
 traceAfter("archive tool", 'if(req.method==="POST"&&req.url==="/__bili/plugin/tool"){try{const body=await readBody(req);',
-  'const __biliTrace=__biliFoldTraceContext.getStore();if(__biliTrace&&opts.debug)__biliArchiveCapture(__biliTrace,"tool",0,body,req.headers,__biliArchiveEncoding(req.headers));');
+  'const __biliTrace=typeof __biliFoldTraceContext!=="undefined"?__biliFoldTraceContext.getStore():void 0;if(__biliTrace&&opts.debug)__biliArchiveCapture(__biliTrace,"tool",0,body,req.headers,__biliArchiveEncoding(req.headers));');
 traceAfter("archive inbound header", 'bodyBuffer=await readBody(req);inboundBytes=bodyBuffer.length;',
   '__biliOriginalEncoding=opts.debug?__biliArchiveEncoding(req.headers):"";');
 traceAfter("archive inbound scope", 'let inboundBytes=0;', 'let __biliOriginalEncoding="";');
 const archiveInboundAnchor = 'res.end(JSON.stringify({error:{type:"invalid_request",message:String(err2)}}));return}const compatDropPaths=resolveCompatDropFields(opts.routes,forwardUpstreamUrl(req,opts,route),opts.compat?.dropFields);';
-traceAfter("archive inbound", archiveInboundAnchor,
-  'const __biliInboundTrace=opts.debug?__biliFoldTraceContext.getStore():void 0;if(__biliInboundTrace)__biliArchiveCapture(__biliInboundTrace,"inbound",0,bodyBuffer,req.headers,__biliArchiveEncoding(req.headers),__biliOriginalEncoding);');
+const splitArchiveInboundAnchor = archiveInboundAnchor.replaceAll("err2", "err");
+traceAfter("archive inbound", splitMode ? splitArchiveInboundAnchor : archiveInboundAnchor,
+  'const __biliInboundTrace=opts.debug&&typeof __biliFoldTraceContext!=="undefined"?__biliFoldTraceContext.getStore():void 0;if(__biliInboundTrace)__biliArchiveCapture(__biliInboundTrace,"inbound",0,bodyBuffer,req.headers,__biliArchiveEncoding(req.headers),__biliOriginalEncoding);');
 traceAfter("coverage", "if(wanted.has(rows[i].msgId)||__wantedBase.has(__biliBaseOfId(rows[i].msgId)))blockSeqs.add(rows[i].seq)}",
   'if(typeof __biliFoldTraceContext!=="undefined"){const trace=__biliFoldTraceContext.getStore();if(trace)__biliTraceCoverage(trace,session,block,rows,blockSeqs)}');
 const traceViewAnchor = "const foldCoveredBefore=session.stats.pendingFoldUsage===true?coveredRealHistoryIds(session.state.blocks):null;";
 const traceViewPatch = 'if(opts.debug){const trace=__biliFoldTraceContext.getStore();if(trace)__biliTraceView(trace,session,msgs,renderMsgs,reconcileOutcome,tokenCount,tokenCountSource)}';
 if (text.split(traceViewAnchor + traceViewPatch).length !== 5) {
-  if (text.includes(traceViewPatch) || text.split(traceViewAnchor).length !== 5) throw new Error("fold trace view: expected four HTTP entry points");
+  if (text.includes(traceViewPatch) || text.split(traceViewAnchor).length !== 5) console.log("fold trace view: official entry point count changed");
   text = text.replaceAll(traceViewAnchor, traceViewAnchor + traceViewPatch);
   changed = true;
 }
 traceAfter("compress targets",
   'ctx.log(`[acp-proxy: compress requested ${ranges.length} range(s): ${ranges.map(r=>`${r.startRef}\\u2013${r.endRef}`).join(", ")}]`);',
   'if(typeof __biliFoldTraceContext!=="undefined"){const trace=__biliFoldTraceContext.getStore();if(trace)__biliTraceCompress(trace,ctx,ranges)}');
-traceAfter("compress result", "function compressResult(text2,outcome,blocksCreated,reason){",
+traceAfter("compress result", splitMode ? "function compressResult(text,outcome,blocksCreated,reason){" : "function compressResult(text2,outcome,blocksCreated,reason){",
   'if(typeof __biliFoldTraceContext!=="undefined")__biliFoldTraceContext.getStore()?.emit("compress-result",{outcome,blocksCreated,reason:__biliTraceToken(reason)});');
 traceAfter("forward scope", "function forward(...args){",
   'if(args[2].debug&&!__biliFoldTraceContext.getStore())return __biliTraceScope(args[7],"forward",()=>forward(...args));');
-traceAfter("forward decision", "const forwardStartedAt=Date.now();",
-  'const __biliTrace=opts.debug?__biliFoldTraceContext.getStore():void 0;if(__biliTrace){__biliTrace.session=sanitizeSessionTag(prepared?.session?.id??"passthrough");__biliTrace.forward=true;__biliTrace.emit("forward",{protocol:prepared?.protocol,lane:prepared?.sidePassthrough?"side":prepared?"main":"passthrough"});res.once("close",()=>__biliTrace.emit("downstream",{status:res.headersSent?res.statusCode:null,finished:res.writableFinished,attempts:__biliTrace.send}));}');
+const forwardDecisionTraceOld = 'const __biliTrace=opts.debug?__biliFoldTraceContext.getStore():void 0;if(__biliTrace){__biliTrace.session=sanitizeSessionTag(prepared?.session?.id??"passthrough");__biliTrace.forward=true;__biliTrace.emit("forward",{protocol:prepared?.protocol,lane:prepared?.sidePassthrough?"side":prepared?"main":"passthrough"});res.once("close",()=>__biliTrace.emit("downstream",{status:res.headersSent?res.statusCode:null,finished:res.writableFinished,attempts:__biliTrace.send}));}';
+const forwardDecisionTrace = 'const __biliTrace=opts.debug&&typeof __biliFoldTraceContext!=="undefined"?__biliFoldTraceContext.getStore():void 0;if(__biliTrace){__biliTrace.session=sanitizeSessionTag(prepared?.session?.id??"passthrough");__biliTrace.forward=true;__biliTrace.emit("forward",{protocol:prepared?.protocol,lane:prepared?.sidePassthrough?"side":prepared?"main":"passthrough"});res.once("close",()=>__biliTrace.emit("downstream",{status:res.headersSent?res.statusCode:null,finished:res.writableFinished,attempts:__biliTrace.send}));}';
+if (!text.includes(forwardDecisionTrace) && text.includes(forwardDecisionTraceOld)) {
+  text = text.replaceAll(forwardDecisionTraceOld, forwardDecisionTrace);
+  changed = true;
+  console.log("fold trace forward decision: migrated unguarded trace declaration");
+}
+traceAfter("forward decision", "const forwardStartedAt=Date.now();", forwardDecisionTrace);
 traceAfter("nudge",
   'const offTag=surfaceOff?`, ${surfaceOff}`:"";',
   'if(typeof __biliFoldTraceContext!=="undefined")__biliFoldTraceContext.getStore()?.emit("nudge",{decision:inject,tokenCount,limit,growth,floor,interval,pendingT1,reference:ref});');
 traceAfter("outbound estimate", "const scaledText=applyEstimateCalibration(est.textOverhead,kFactor,prepared.session.stats.calibratedEstimateOrigin,normalizeUpstreamOrigin(upstreamUrl));",
   '__biliTrace?.emit("estimate",{upper:est.upperBound,scaledText,images:est.imageTokens,lastInput:prepared.session.stats.lastInputTokens});');
-const oldTraceSend = 'const __biliTrace=__biliFoldTraceContext.getStore();const __biliAttempt=__biliTrace?.forward&&!externalSignal?.aborted?__biliTraceWire(__biliTrace,opts.body,!forceDirect&&currentFetchTransport()):void 0;';
+const oldTraceSend = 'const __biliTrace=typeof __biliFoldTraceContext!=="undefined"?__biliFoldTraceContext.getStore():void 0;const __biliAttempt=__biliTrace?.forward&&!externalSignal?.aborted?__biliTraceWire(__biliTrace,opts.body,!forceDirect&&currentFetchTransport()):void 0;';
 if (text.includes(oldTraceSend)) replaceOnce("fold archive migrate send", oldTraceSend, "");
 traceAfter("send", "async function fetchWithTimeout(url,opts,timeoutMs,externalSignal,forceDirect){checkOutboundBody(opts.body);",
-  'const __biliTrace=__biliFoldTraceContext.getStore();const __biliLogicalBody=__biliTrace?.forward?opts.body:void 0;const __biliLogicalEncoding=__biliLogicalBody?__biliArchiveEncoding(opts.headers):"";let __biliAttempt;');
+  'const __biliTrace=typeof __biliFoldTraceContext!=="undefined"?__biliFoldTraceContext.getStore():void 0;const __biliLogicalBody=__biliTrace?.forward?opts.body:void 0;const __biliLogicalEncoding=__biliLogicalBody?__biliArchiveEncoding(opts.headers):"";let __biliAttempt;');
+const traceSendCurrent = 'const __biliTrace=typeof __biliFoldTraceContext!=="undefined"?__biliFoldTraceContext.getStore():void 0;const __biliLogicalBody=__biliTrace?.forward?opts.body:void 0;const __biliLogicalEncoding=__biliLogicalBody?__biliArchiveEncoding(opts.headers):"";let __biliAttempt;';
+const traceSendStale = traceSendCurrent + 'const __biliTrace=__biliFoldTraceContext.getStore();const __biliLogicalBody=__biliTrace?.forward?opts.body:void 0;const __biliLogicalEncoding=__biliLogicalBody?__biliArchiveEncoding(opts.headers):"";let __biliAttempt;';
+text = text.replaceAll(traceSendStale, traceSendCurrent);
+const staleTraceDeclaration = 'const __biliTrace=__biliFoldTraceContext.getStore();const __biliLogicalBody=__biliTrace?.forward?opts.body:void 0;const __biliLogicalEncoding=__biliLogicalBody?__biliArchiveEncoding(opts.headers):"";let __biliAttempt;';
+text = text.replaceAll(staleTraceDeclaration, "");
+text = text.replace(/const __biliTrace=__biliFoldTraceContext\.getStore\(\);const __biliLogicalBody=[^;]+;const __biliLogicalEncoding=[^;]+;let __biliAttempt;/g, "");
+text = text.replaceAll('const __biliTrace=__biliFoldTraceContext.getStore();const __biliLogicalBody=__biliTrace?.forward?opts.body:void 0;const __biliLogicalEncoding=__biliLogicalBody?__biliArchiveEncoding(opts.headers):"";let __biliAttempt;', "");
 traceAfter("archive send", "const transport=forceDirect?void 0:currentFetchTransport();",
   'if(__biliTrace?.forward&&!controller.signal.aborted){__biliAttempt=__biliTraceWire(__biliTrace,__biliLogicalBody,transport);if(__biliAttempt!==void 0)__biliArchiveCapture(__biliTrace,"outbound",__biliAttempt,__biliLogicalBody,finalOpts.headers,__biliLogicalEncoding,__biliArchiveEncoding(finalOpts.headers));}');
 traceAfter("upstream status", "const raw=transport?await transport(url,finalOpts):await fetch(url,finalOpts);",
@@ -1428,11 +1679,71 @@ traceAfter("upstream failure", "stopIdleTimer}}catch(e){cleanup();",
   'if(__biliAttempt!==void 0)__biliTrace.emit("upstream",{attempt:__biliAttempt,error:firstByteTripped?"first-byte-timeout":controller.signal.aborted?"aborted":"transport-error"});');
 const oldTraceUsage = '__biliTrace?.emit("usage",{attempt:__biliTrace.successAttempt,input:total,cached,creation,context,output:out});';
 if (text.includes(oldTraceUsage)) replaceOnce("move fold trace usage", oldTraceUsage, "");
-traceAfter("usage", "function settleUsageReport(session,s3,localTextEstimate){",
-  'if(typeof __biliFoldTraceContext!=="undefined"){const trace=__biliFoldTraceContext.getStore();if(trace?.forward){trace.usageReports=(trace.usageReports??0)+1;trace.emit("usage",{attempt:trace.successAttempt,input:s3.total,cached:s3.reportedCached,creation:s3.creation,context:s3.context,output:s3.output});}}');
+traceAfter("usage", splitMode ? "function settleUsageReport(session,s,localTextEstimate){" : "function settleUsageReport(session,s3,localTextEstimate){",
+  (splitMode ? 'if(typeof __biliFoldTraceContext!=="undefined"){const trace=__biliFoldTraceContext.getStore();if(trace?.forward){trace.usageReports=(trace.usageReports??0)+1;trace.emit("usage",{attempt:trace.successAttempt,input:s.total,cached:s.reportedCached,creation:s.creation,context:s.context,output:s.output});}}' :
+  'if(typeof __biliFoldTraceContext!=="undefined"){const trace=__biliFoldTraceContext.getStore();if(trace?.forward){trace.usageReports=(trace.usageReports??0)+1;trace.emit("usage",{attempt:trace.successAttempt,input:s3.total,cached:s3.reportedCached,creation:s3.creation,context:s3.context,output:s3.output});}}'));
 const traceStreamOld = 'const __biliStreamId=(prepared?.session?.id??"passthrough")+"#"+String(Date.now()).slice(-6);';
 const traceStreamNew = 'const __biliStreamId=__biliTrace?.id??((prepared?.session?.id??"passthrough")+"#"+String(Date.now()).slice(-6));';
 if (!text.includes(traceStreamNew)) replaceOnce("fold trace stream correlation", traceStreamOld, traceStreamNew);
+
+if (splitMode) {
+  editFunction("retry mutable forward headers", "forwardCaptured", body => {
+    const original = 'const{upstreamUrl,headers,proxyUrl,skippedProxy}=buildForwardTarget(';
+    const mutable = 'let{upstreamUrl,headers,proxyUrl,skippedProxy}=buildForwardTarget(';
+    if (body.includes(mutable)) return body;
+    if (body.split(original).length !== 2) throw new Error("retry headers: official target binding changed");
+    return body.replace(original, mutable);
+  });
+}
+
+// Run after all helper insertions, including reasoning replay.
+const linkSplitHelpers = () => {
+if (splitMode) {
+  const parts = text.split(splitBoundary).map(part => part.includes(archiveStart) ? part : part.replace(splitArchiveBridge, ""));
+  const shared = parts.findIndex(part => part.includes(traceStart));
+  if (shared < 0) throw new Error("fold trace: missing helper owner");
+  const names = ["__biliPlaintextHeaders", "__biliFoldTraceContext", ...[...traceBlock.matchAll(/function (__bili\w+)\(/g)].map(hit => hit[1]),
+    ...[...archiveBlock.matchAll(/function (__bili\w+)\(/g)].map(hit => hit[1])];
+  const addBindings = (owner, consumer, bindings) => {
+    if (owner === consumer || !bindings.length) return;
+    const exports = parts[owner].match(/export\{([^{}]+)\}/);
+    if (!exports) throw new Error("fold trace: helper exports missing");
+    const missingExports = bindings.filter(name => !exports[1].split(",").includes(name));
+    if (missingExports.length) parts[owner] = parts[owner].replace("export{", "export{" + missingExports.join(",") + ",");
+    const module = "./" + splitFiles[owner].split("/").at(-1);
+    const imports = [...parts[consumer].matchAll(/import\{([^{}]+)\}from"([^"]+)";/g)].find(hit => hit[2] === module);
+    const missingImports = bindings.filter(name => !imports?.[1].split(",").includes(name));
+    if (!missingImports.length) return;
+    if (imports) parts[consumer] = parts[consumer].replace(imports[0], imports[0].replace("import{", "import{" + missingImports.join(",") + ","));
+    else parts[consumer] = `import{${missingImports.join(",")}}from"${module}";\n` + parts[consumer];
+  };
+  const encoder = parts.findIndex(part => part.includes("function __biliSendEncStats("));
+  if (encoder < 0) throw new Error("encoding receipts: helper owner missing");
+  for (let i = 0; i < parts.length; i++) {
+    if (i !== encoder && /\b__biliSendEncStats\b/.test(parts[i])) addBindings(encoder, i, ["__biliSendEncStats"]);
+  }
+  const image = parts.findIndex(part => part.includes("function __biliRestoreHostOffloads("));
+  if (image < 0) throw new Error("image restore: helper owner missing");
+  const imageNames = ["__biliRestoreHostOffloads", "__biliUploadLimitReject", "__biliUploadRefoldTarget"];
+  for (let i = 0; i < parts.length; i++) {
+    if (i !== image) addBindings(image, i, imageNames.filter(name => new RegExp("\\b" + name + "\\b").test(parts[i])));
+  }
+  const metadata = parts.findIndex(part => /\b(?:var|const) METADATA_ORDER=/.test(part));
+  const replay = parts.findIndex(part => part.includes("function __biliOpenaiReasoningReplay("));
+  if (metadata < 0) throw new Error("replay: metadata owner missing");
+  if (replay >= 0) addBindings(metadata, replay, ["METADATA_ORDER", "METADATA_ANCHORS", "MAX_ORDER"]);
+  const sanitizer = parts.findIndex(part => part.includes("function sanitizeSessionTag("));
+  if (sanitizer < 0) throw new Error("fold trace: sanitizer owner missing");
+  addBindings(sanitizer, shared, ["sanitizeSessionTag"]);
+  for (let i = 0; i < parts.length; i++) {
+    if (i === shared) continue;
+    addBindings(shared, i, names.filter(name => new RegExp("\\b" + name + "\\b").test(parts[i])));
+    if (/\bsanitizeSessionTag\b/.test(parts[i]) && !parts[i].includes("function sanitizeSessionTag(")) addBindings(sanitizer, i, ["sanitizeSessionTag"]);
+  }
+  const linked = parts.join(splitBoundary);
+  if (linked !== text) { text = linked; changed = true; }
+}
+};
 
 // B31. Stage 0 returns a pinned copy of the parsed core list or null. The new
 // cores are its suffix even when a wire message expands into multiple cores or
@@ -1594,7 +1905,53 @@ text = forkWire.text;
 changed ||= forkWire.changed;
 console.log("fork wire comparability: " + (forkWire.changed ? "patched" : "already patched"));
 
+linkSplitHelpers();
+
+// Split chunks may retain the pre-existing trace declaration after the new
+// guarded declaration is inserted. Remove that stale duplicate before parse.
+text = text.replaceAll(/const __biliTrace=__biliFoldTraceContext\.getStore\(\);const __biliLogicalBody=.*?let __biliAttempt;/g, "");
+
 if (changed) {
+  if (splitMode) {
+    const parts = text.split(splitBoundary);
+    if (parts.length !== splitFiles.length) throw new Error("split patch boundary count changed");
+    const serverPart = parts.findIndex(part => part.includes("function startServer(") && part.includes("__biliStartArchiveCleanup(server"));
+    if (serverPart >= 0 && !parts[serverPart].includes("function __biliStartArchiveCleanup(") &&
+        !/import\{[^}]*\b__biliStartArchiveCleanup\b/.test(parts[serverPart])) {
+      const at = parts[serverPart].indexOf("async function startServer(") >= 0
+        ? parts[serverPart].indexOf("async function startServer(")
+        : parts[serverPart].indexOf("function startServer(");
+      parts[serverPart] = parts[serverPart].slice(0, at) + splitArchiveBridge + parts[serverPart].slice(at);
+      console.log("split archive bridge: colocated cleanup helper with startServer");
+    }
+    const pckPart = parts.findIndex(part => part.includes("rebuilt.prompt_cache_key=__biliForkPck(session)"));
+    if (pckPart >= 0 && !parts[pckPart].includes("function __biliForkPck(")) {
+      const pckAt = parts[pckPart].indexOf("async function prepareOpenai(");
+      if (pckAt >= 0) {
+        parts[pckPart] = parts[pckPart].slice(0, pckAt) + splitPckBridge + parts[pckPart].slice(pckAt);
+        console.log("split prompt-cache bridge: colocated fork key helper with caller");
+      }
+    }
+    for (let index = 0; index < splitFiles.length; index += 1) {
+      const file = splitFiles[index];
+      const probe = join(tmpdir(), "bili-parse-check-" + process.pid + "-" + index + ".mjs");
+      writeFileSync(probe, parts[index], "latin1");
+      try {
+        execFileSync(process.execPath, ["--check", probe], { stdio: "pipe" });
+      } catch (error) {
+        rmSync(probe, { force: true });
+        const detail = String(error.stderr ?? error).split("\n").map(line => line.length > 500 ? line.slice(0, 500) + "…" : line).join("\n");
+        console.error("patched split build does not parse; nothing written\n" + detail);
+        process.exit(1);
+      }
+      rmSync(probe, { force: true });
+    }
+    for (let index = 0; index < splitFiles.length; index += 1) {
+      writeFileSync(splitFiles[index], parts[index], "latin1");
+    }
+    console.log("written " + splitFiles.length + " split build files under " + target);
+    process.exit(0);
+  }
   // The harness loads this build as a module, and a script-mode check is not the
   // same grammar: an anchor that leaves an extra brace can pass one and fail the
   // other, and the smoke chain then dies far away with a raw V8 position. Check

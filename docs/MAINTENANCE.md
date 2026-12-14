@@ -8,16 +8,16 @@
 
 | 来源 | 当前版本 / 提交 | 本仓库的关系 |
 | --- | --- | --- |
-| [billion-context](https://github.com/ranxianglei/billion-context) | manifest 0.1.216，固定主线提交 `191af1927399009846e0741730f30ef7659ea901`，kernel 0.0.214 | 从固定源码重建七个产物，代理重打现行 B1–B33 与 WAL 文件头修复。native agent 保留 WS 请求头和图片配置补丁，合并后的客户端移除横幅 |
+| [billion-context](https://github.com/ranxianglei/billion-context) | manifest 0.1.219，官方 npm 构建提交 `9c4e7d4b4e6df7272387fee4f18ad6fac55d2c8b` | 以官方 npm 包为基线，完整保留 `dist/chunks/` 拆分产物；补丁器按官方新代码形状重打仍适用的 B1–B33 与 WAL 文件头修复，官方已重做的路径保留官方实现。native shared chunks 保留 WS 请求头、fork wire 和图片配置桥接，合并后的客户端移除横幅 |
 | [dsh-plugin-model-request-accelerator](https://github.com/No-ni/dsh-plugin-model-request-accelerator) | 2.3.0，`e8c30af1f2b5cffa6749d032f0f296e17d4e26d0` | 来源未升级；2026-11-12 在 lib/index.js、lib/ledger.js 加本地账本生命周期与依赖寻址补丁，其余文件保留基线。补丁由 scripts/patch-accelerator.mjs 重打，客户端仍只改三个字面量 |
 | [yaml](https://github.com/eemeli/yaml) | 2.9.1，ISC | 从 2026-11-11 审计的 DSH settings 随附版本复制 Node runtime，仅清除 Document.js 一处行末空格；CLI 与运行期共用解析器，来源范围见 `vendor/yaml/SOURCE.md` |
 | [zod](https://github.com/colinhacks/zod) | 4.4.3，MIT | 原加速器清单里的嵌套依赖不会由根包装包自动安装。自带 Node ESM runtime，账本显式用相对路径导入，管理器与 CLI 均不依赖原版或 profile 残留；范围见 vendor/zod/SOURCE.md |
 
-bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 manifest 版本可以对应不同主线提交。当前来源、适配、检查与边界见 [191af192 合并审计](audits/2026-11-28-upstream-191af192.md)。[上一基线审计](audits/2026-11-24-upstream-8cdad29.md)
+bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 manifest 版本可以对应不同主线提交。当前来源、适配、检查与边界见 [0.1.219 基线审计](audits/2026-12-12-upstream-0.1.219.md)。此前基线见 [191af192 合并审计](audits/2026-11-28-upstream-191af192.md)。
 
 ## 2. 实现与检查映射
 
-下表按稳定 ID 定位实现和验证。R1 和 B1–B33 的代理改动由 `scripts/patch-bili-build.mjs` 重打。上游复核方法见 [SELF-FIXES.md](SELF-FIXES.md)。B20 由 `scripts/patch-bili-client.mjs` 在构建时施加。`scripts/patch-bili-agent.mjs` 修正 B7/W5 的 WS 会话身份请求头，并登记 B16 的五项图片预算键和 IMG-12 的 `imageRestoreHostOffload` 开关。
+下表按稳定 ID 定位实现和验证。R1 和 B1–B33 的代理改动由 `scripts/patch-bili-build.mjs` 重打。上游复核方法见 [SELF-FIXES.md](SELF-FIXES.md)。B20、W8 与 W9 由 `scripts/patch-bili-client.mjs` 在构建时施加。`scripts/patch-bili-agent.mjs` 修正 B7/W5 的 WS 会话身份请求头，并登记 B16 的五项图片预算键和 IMG-12 的 `imageRestoreHostOffload` 开关。
 
 ### bili：B1–B33
 
@@ -60,7 +60,7 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 m
 
 IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保留 IMG-10/IMG-10a 的预算注入与卡片，以及 2026-11-22 按用户要求重新放开的 IMG-12（宿主退役占位还原）与 IMG-13（上传超限 413 兜底）。IMG-12/IMG-13 的实现位于 `patches/image-restore.block.js`，由 `scripts/patch-bili-build.mjs` 的步骤 22 插入；mock E2E 覆盖数组与合并字符串两种宿主形态、开关关闭保留占位、413 折叠一次重发（含泛化 `request_too_large` 与中文体积文案）、折叠失败时恢复请求计数与待发送视图，`check-image-restore.mjs` 覆盖还原缓存上限与开关；字符串比较忽略 accelerator 引用差异，只看可见文本与图片结构。旧检查 `check-image-retention.mjs`、`check-host-image-fallback.mjs` 已删除，历史审计仍可读。
 
-### 包装包：W1–W7
+### 包装包：W1–W9
 
 | ID | 实现位置 | 检查与覆盖边界 |
 | --- | --- | --- |
@@ -71,6 +71,8 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 | W5 | `lib/fork-lineage.js` | `check-wrapper.mjs` 并发/恢复、`check-runtime.mjs` 实际服务代理；真实 fork 需 DSH |
 | W6 | `lib/index.js`、`lib/version.js` 与 installer 的 patchBuild | `check-wrapper.mjs` 版本判断与幂等；实际更新接口需集成验证 |
 | W7 | 与 B17 同一实现，不另建配置接口 | `check-image-card.mjs`；真实浏览器保存与重载需人工 |
+| W8 | `scripts/patch-bili-client.mjs` 保留官方会话详情路由，并以 DSH `dshDesktop.browser` lease 创建受宿主批准的隔离 webview；显式铺满会话视口宽高，生成客户端由 installer 合并，vendor 上游输入保持干净 | `check-upstream-ux.mjs` 检查真实合并客户端的会话路由与 ID、每会话隔离 partition、lease 申请/释放、标记和 inert bootstrap、宿主测量高度、挂载点及 webview 的 flex 布局（内部页面高度伸展）、外链、导航失败/无 bridge 时摘要回退、等待/空数据/旧代理状态、轮询清理、无普通 iframe 与幂等/残缺拒绝；真实 DSH 视觉布局与目标服务在 webview 分区的加载需人工 |
+| W9 | `scripts/patch-bili-client.mjs` 保留手动说明并按精确上游验证名单显示可关闭提示；`scripts/patch-bili-agent.mjs` 在代理侧只读识别 DSH 内核版本，不加安装限制 | `check-upstream-ux.mjs` 验证版本查找、精确名单、未知/未测提醒、按版本记住确认、刷新重查、非阻断 UI 和链接；真机确认读到的 DSH 版本及提示视觉 |
 
 ### 安装与运维：I1–I5
 
@@ -81,6 +83,8 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 | I3 | `lib/profile.js`、`lib/merge.js` 与 installer | wrapper 检查 CLI 迁移，runtime 检查锁/并发/回滚/重载失败；完整管理器安装需真机 |
 | I4 | `lib/defaults.js`、`lib/profile.js` 与 installer | wrapper 检查纯规则/CLI，runtime 检查实际 SettingsForms；真实 br 回执需网关 |
 | I5 | `scripts/restart.mjs` 与每个检查的资源清理 | `check-restart.mjs` 动态端口与实例替换；备用启动、看护和实际停机需真机 |
+
+0.1.219 的读取与运行时导入由 `scripts/read-bili-build.mjs` 区分：文本读取包含完整 chunks，实际导入复制完整模块树；不能将拼接文本当作单文件 ESM 运行时。代理补丁器在所有 helper 插入后统一接线编码回执、图片还原/上传重试、fork 时钟、trace/归档与 reasoning 元数据，全部文件语法检查通过后再写回。首次干净构建、重复补丁字节一致与检查调整的等价依据见 [0.1.219 基线审计](audits/2026-12-12-upstream-0.1.219.md)。
 
 自动检查从最终构建提取函数或加载实际代码，存储、模型、路由等仍有替身。补丁标记和检查通过不能证明真实 DSH 的所有边界已覆盖。加速器保留按渠道使用 HTTP/2；没有全局禁用 HTTP/2 的定制要求。机器上的标记、代理、窗口、日志、配置和历史命中率不作为项目默认值。
 
@@ -129,9 +133,9 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 
 ### 上游支持声明与本项目验证范围
 
-上游 `ranxianglei/billion-context` 的 manifest 只声明 Node `>=20`，并未声明最低、最高或固定的 DSH Desktop/host 版本，也没有 `peerDependencies` 形式的 DSH 版本约束。上游文档把 DSH 列为 native plugin 客户端，说明安装方式和 transport，但不能据此推导具体 DSH 版本矩阵。
+上游 `ranxianglei/billion-context` 的 manifest 只声明 Node `>=20`，并未声明最低、最高或固定的 DSH Desktop/host 版本，也没有 `peerDependencies` 形式的 DSH 版本约束。上游文档把 DSH 列为 native plugin 客户端，说明安装方式和 transport，但不能据此推导连续的 DSH 版本范围。独立 dsh.so 市场矩阵截至 2026-12-12 记录：`billion-context@0.1.219` 在 DSH `0.2.3-alpha.2` 与 `0.2.3-alpha.4` 有 L5 运行验证通过记录；按用户决定，这两个精确上游验证点用作产品提示的豁免名单，其他版本显示“未列入上游验证清单”，不是断言不兼容。该记录仍只证明上游原包有公开实测，不代表本定制包获官方认证。W9 通过代理状态服务旁的只读 compatibility endpoint 从实际 `@deepseek-ai/dsh/package.json` 取内核版本；找不到或读取失败时归为未知并提示，不用 User-Agent、Electron 版本或产品版本猜测。用户确认按精确 DSH 版本与名单标识记住，不拦截安装或使用。
 
-本插件根 `package.json#engines` 要求 Node `^22.19.0 || >=24.0.0`。当前自动 host 门禁实际验证的是 `@deepseek-ai/dsh@0.2.2-rc.5`，同时使用其对应的 Cordis 4.1.0 运行时。该版本是本项目当前的推荐验证基线，不是上游声明的唯一支持版本。其他 DSH 版本不会被普通安装流程按此门禁拒绝，但没有当前审计同等强度的验证证据。
+本插件根 `package.json#engines` 要求 Node `^22.19.0 || >=24.0.0`。当前自动 host 门禁固定验证 `@deepseek-ai/dsh@0.2.2-rc.5` 与 Cordis 4.1.0；这是维护测试基线，不是产品推荐版本，也不是上游兼容声明。产品提示推荐 `0.2.3-alpha.4`，依据是上游市场记录；本定制构建仍需自行做真实宿主验收。
 
 `check-all.mjs --host` 的版本检查只保护维护者误用旧缓存或错误宿主模块，服务于审计和 CI，不参与插件商店安装或 `scripts/install.mjs` 的普通安装路径。
 

@@ -1,14 +1,23 @@
 #!/usr/bin/env node
 // Exercise the actual shipped functions without starting the proxy or using its DB.
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { createHash } from "node:crypto";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { uniqueBlockSpan } from "./patch-bili-client.mjs";
 
-const dist = process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url);
-const source = readFileSync(dist, "latin1");
+const dist = process.argv[2] ?? fileURLToPath(new URL("../vendor/billion-context/dist/index.js", import.meta.url));
+const sourceFiles = [dist];
+const chunkDir = join(dirname(dist), "chunks");
+try {
+  sourceFiles.push(...readdirSync(chunkDir).filter((name) => name.endsWith(".js")).sort().map((name) => join(chunkDir, name)));
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
+const source = sourceFiles.map((file) => readFileSync(file, "latin1")).join("\n");
 const span = (start, end) => {
   const a = source.indexOf(start), b = source.indexOf(end, a);
   assert(a >= 0 && b > a, "missing build span: " + start);
@@ -294,7 +303,7 @@ check("cache keys follow nested fork ancestry and stay bounded", () => {
   assert.equal(keys.map.size,512);
 });
 check("fork timestamps copy only the inherited prefix", () => {
-  const helpers=span("function __biliCopyForkTimestamps(", "function loadTranscriptBase(");
+  const helpers=["__biliCopyForkTimestamps","__biliForkTimestampVisibility","__biliObserveForkTimestampIds"].map(name => uniqueBlockSpan(source,name,"function "+name+"(",{expression:true}).block).join("\n");
   const parent={state:{nextRunId:7,tsStamps:{a:10,b:20,c:30,bad:NaN},messageRefs:{byRaw:{a:"m00001",b:"m00002",c:"m00003",future:"m00004","bili:ref-floor":"m00005"}}}};
   const child={state:{}};
   const fork=uniqueBlockSpan(source,"fork timestamp owner","async function handlePluginFork(",{expression:true}).block;
@@ -316,8 +325,7 @@ check("fork timestamps copy only the inherited prefix", () => {
 });
 let forkTimestampNow=1000;
 const forkTimes=runInNewContext(
-  span("function __biliCopyForkTimestamps(","function loadTranscriptBase(") +
-  span("function createStampTimestampsNode(","function applySingleRange(") +
+  ["__biliCopyForkTimestamps","__biliForkTimestampVisibility","__biliObserveForkTimestampIds","createStampTimestampsNode"].map(name => uniqueBlockSpan(source,name,"function "+name+"(",{expression:true}).block).join("\n") +
   "\n({copy:__biliCopyForkTimestamps,node:createStampTimestampsNode});",
   {Date:{now:()=>forkTimestampNow},RETRIEVED_ID_PREFIX:"retrieved:",highestUsedIndex:()=>5,
    refToIndex:ref=>/^m\d+$/.test(ref)?Number(ref.slice(1)):null}
@@ -405,11 +413,13 @@ check("fork timestamp proofs stay bounded by the issued namespace",()=>{
 });
 check("fork pending observations survive sync, fold, hydration and unified persistence",()=>{
   const context={scrubTurnSeparatorIds:()=>{},__esm:init=>Object.values(init)[0],init_state:()=>{},init_turn_separator:()=>{}};
+  const splitStorage = sourceFiles.map(file => readFileSync(file,"latin1")).find(part => part.includes("function mergeState("));
+  const initialName = source.includes("function createInitialState2(") ? "createInitialState2" : "createInitialState";
+  const shippedFunction = name => uniqueBlockSpan(name === initialName ? splitStorage : source,name,"function "+name+"(",{expression:true}).block;
   const persisted=runInNewContext(
-    span("function createInitialState2(","var init_state=")+
-    span("function syncBlocks(","function defaultConfig(")+
-    span("function cloneState(","function scoreRelevance(")+
-    span("function mergeState(","function toLegacyLike(")+"\ninit_state_hydration();\n({initial:createInitialState2,sync:syncBlocks,clone:cloneState,merge:mergeState,fields:COMPRESSION_STATE_FIELDS});",context);
+    [initialName,"hasVisibleCompressCall","syncBlocks","cloneState","mergeState"].map(shippedFunction).join("\n") +
+    `\nconst probe=${initialName}();probe.timestampsHighWaterRefSeq=0;probe.__biliForkTsPending=[];probe.__biliForkTsVisible=[];const COMPRESSION_STATE_FIELDS=Object.keys(mergeState(probe));\n({initial:${initialName},sync:syncBlocks,clone:cloneState,merge:mergeState,fields:COMPRESSION_STATE_FIELDS});`,context);
+  assert(source.includes("probe.__biliForkTsPending=[];probe.__biliForkTsVisible=[];return Object.keys(mergeState(probe))"),"shipped persistence whitelist must include fork timestamp observations");
   const state=persisted.initial();
   state.__biliForkTsPending=["reserved"];
   state.__biliForkTsVisible=["a"];
