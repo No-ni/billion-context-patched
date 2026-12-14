@@ -111,6 +111,10 @@ const server=createServer((request,response)=>{
     response.end('{"ok":true}');
   });
 });
+// Synchronous migration checks pause the event loop between HTTP requests.
+// Keep the local fixture alive until explicit cleanup so a pooled connection
+// cannot expire while those checks run.
+server.keepAliveTimeout=0;
 server.on("connection",(socket)=>{
   sockets.add(socket);
   socket.on("close",()=>sockets.delete(socket));

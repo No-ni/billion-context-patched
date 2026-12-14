@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
-const REQUIRED_HOST_DSH = "0.2.2-rc.5";
+const REQUIRED_HOST_DSH = "0.2.3-alpha.4";
 
 const args = process.argv.slice(2);
 const host = args.includes("--host");

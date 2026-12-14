@@ -5,10 +5,10 @@
 文中的代码路径与命令均相对于仓库根目录。用户说明见 [USAGE.md](USAGE.md)，版本摘要见 [CHANGELOG.md](../CHANGELOG.md)。
 
 - 上游：<https://github.com/ranxianglei/billion-context>（MIT，Copyright (c) 2026 ranxianglei）
-- 当前固定基线：上游 `0d94a8a2`（上游版本号仍是 0.1.213，kernel 0.0.196）；从旧 `406193b2` 的迁移见第 28 节，第 15 节保存当时的来源历史。
+- 当前固定基线：上游 npm manifest 0.1.219，官方构建提交 `9c4e7d4b4e6df7272387fee4f18ad6fac55d2c8b`；此前 0.1.213 / kernel 0.0.196 的整合记录保留在历史章节，当前来源细节见 [维护清单](MAINTENANCE.md#1-两个来源分别锁定) 与 [0.1.219 基线审计](audits/2026-12-12-upstream-0.1.219.md)。
 - 我们的改动不是一份 diff：bili 构建上的二十六组补丁由 `scripts/patch-bili-build.mjs`（B20 在 `scripts/patch-bili-client.mjs`）按锚点重打（第 0.2 节），其余改动都在我们自己的文件里（第 0.1 节）
 
-项目需求及验收以 [SPEC.md](SPEC.md) 为准。当前维护分为 bili 构建 B1–B33、包装包 W1–W9、安装与运维 I1–I5 三组，见 MAINTENANCE；第 0 节保留实现索引。
+项目需求及验收以 [SPEC.md](SPEC.md) 为准。当前维护分为 bili 构建 B1–B33、包装包 W1–W10、安装与运维 I1–I5 三组，见 MAINTENANCE；第 0 节保留实现索引。
 
 ## 0. 一页看完（改了什么、下次怎么核对）
 
@@ -1151,3 +1151,13 @@ OpenAI 插件道在全量解析时按顺序对照统一记录中的上轮核心�
 **界面行为**：会话「上下文」页加载时读取一次，点“刷新”时重查。命中精确上游验证名单不提示；其他/未知版本显示可关闭的非阻断提示，保留原有手动兼容性说明与证据链接。“我知道了”按精确 DSH 版本及清单标识保存；换版本或更新验证名单后重新提示。页面仍可浏览完整会话数据，提示不拦截安装、启动或继续使用。
 
 **验证**：`check-upstream-ux.mjs` 对查找函数用临时 node_modules 树验证精确读取与损坏清单降级；用假响应验证 endpoint JSON/CORS；客户端测试 exact-match、不外推、未知值、版本隔离的确认状态、中英文文案、刷新触发、非阻断状态与可关闭操作，并检查幂等和部分补丁拒绝。离线检查通过后仍需在真实 DSH 中确认 endpoint 返回的版本及实际提示显示，本轮不安装候选、不重启 DSH。
+
+## 53. 2026-12-14：bili 设置页 loopback iframe 白屏（W10）
+
+**问题与根因**：0.9.0 把会话「上下文」页中的普通 loopback iframe 改为 DSH 签发的隔离 webview lease，但共享设置 panel 没有一并更新。这个 panel 同时服务 DSH `settings.section` 下的 bili 设置页与 `plugins.bundle.config` 配置页，仍把 `/__bili/?embed=1` 普通 iframe 指向 `127.0.0.1`。DSH NEXT 2.0.25 拒绝该 loopback 子框架导航，故两个入口中的官方 Web UI 都停留为空白；不是代理服务未启动、bili 设置没有注册或包版本未加载。
+
+**修复**：`scripts/patch-bili-client.mjs` 现在将完整 iframe 表达式替换为共用 `ContextWebview`，保留官方页面导航与主题/语言，设置页与 bundle config 分别申请 `bili-context-patch:settings`、`bili-context-patch:bundle-config` lease key；原设置页标题差异、六个页签、“打开 Web UI”入口与加载失败提示均保留。仍不改 DSH 源码、授权策略或上游 vendor 输入。首次补丁锚定完整属性对象并向前覆盖创建 iframe 的调用；对于已经移除 upstream banner 的成品，以 panel 的后续稳定边界识别重复应用，避免幂等检查误报。对部分标记、缺少任一 lease 配置或仍残留 iframe 的产物拒绝静默通过。
+
+**相邻遗漏审计**：检查合并客户端全部 iframe 创建点，W8 会话详情页与 W10 两个设置入口均使用获批 lease；未发现其它 bili loopback UI iframe。共享 panel 的两个注册 slot 由生成客户端运行测试实际渲染，并点击 config 页签验证仍导航到官方 `#/config`。检查时还发现先前 `partialGuest` 负向样例的查找字符串已因参数签名扩展而过期，原 `.replace()` 不会改变候选，导致该回归检查没有真正执行；样例现确认输入已被修改，再验证缺失 helper 会被拒绝。这是测试夹具遗漏，不是新的生产代码故障。
+
+**验证与边界**：`node scripts/install.mjs --build`、`node scripts/check-upstream-ux.mjs`、`node scripts/check-all.mjs --offline`、`npm run check:release`、`node scripts/check-maintenance.mjs` 和 `git diff --check` 的最终结果在本审计后续补记。真实 DSH 窗口中两处入口的启动与视觉显示按安装后可观察结果记录；离线假 React 渲染不冒充 Electron UI 验收。安装不重启运行中的 DSH；用户需完整退出并重开后才能确认当前进程加载到新客户端。

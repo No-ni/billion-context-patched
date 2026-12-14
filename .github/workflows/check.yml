@@ -54,5 +54,5 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dsh-host"
           cd "$RUNNER_TEMP/dsh-host"
           npm init -y >/dev/null
-          npm i --no-audit --no-fund --no-fund @deepseek-ai/dsh@0.2.2-rc.5
+          npm i --no-audit --no-fund @deepseek-ai/dsh@0.2.3-alpha.4
       - run: node scripts/check-all.mjs --host --host-modules "$RUNNER_TEMP/dsh-host/node_modules"

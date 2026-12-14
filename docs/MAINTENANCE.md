@@ -17,7 +17,7 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 m
 
 ## 2. 实现与检查映射
 
-下表按稳定 ID 定位实现和验证。R1 和 B1–B33 的代理改动由 `scripts/patch-bili-build.mjs` 重打。上游复核方法见 [SELF-FIXES.md](SELF-FIXES.md)。B20、W8 与 W9 由 `scripts/patch-bili-client.mjs` 在构建时施加。`scripts/patch-bili-agent.mjs` 修正 B7/W5 的 WS 会话身份请求头，并登记 B16 的五项图片预算键和 IMG-12 的 `imageRestoreHostOffload` 开关。
+下表按稳定 ID 定位实现和验证。R1 和 B1–B33 的代理改动由 `scripts/patch-bili-build.mjs` 重打。上游复核方法见 [SELF-FIXES.md](SELF-FIXES.md)。B20、W8–W10 由 `scripts/patch-bili-client.mjs` 在构建时施加。`scripts/patch-bili-agent.mjs` 修正 B7/W5 的 WS 会话身份请求头，并登记 B16 的五项图片预算键和 IMG-12 的 `imageRestoreHostOffload` 开关。
 
 ### bili：B1–B33
 
@@ -60,7 +60,7 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 m
 
 IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保留 IMG-10/IMG-10a 的预算注入与卡片，以及 2026-11-22 按用户要求重新放开的 IMG-12（宿主退役占位还原）与 IMG-13（上传超限 413 兜底）。IMG-12/IMG-13 的实现位于 `patches/image-restore.block.js`，由 `scripts/patch-bili-build.mjs` 的步骤 22 插入；mock E2E 覆盖数组与合并字符串两种宿主形态、开关关闭保留占位、413 折叠一次重发（含泛化 `request_too_large` 与中文体积文案）、折叠失败时恢复请求计数与待发送视图，`check-image-restore.mjs` 覆盖还原缓存上限与开关；字符串比较忽略 accelerator 引用差异，只看可见文本与图片结构。旧检查 `check-image-retention.mjs`、`check-host-image-fallback.mjs` 已删除，历史审计仍可读。
 
-### 包装包：W1–W9
+### 包装包：W1–W10
 
 | ID | 实现位置 | 检查与覆盖边界 |
 | --- | --- | --- |
@@ -73,6 +73,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 | W7 | 与 B17 同一实现，不另建配置接口 | `check-image-card.mjs`；真实浏览器保存与重载需人工 |
 | W8 | `scripts/patch-bili-client.mjs` 保留官方会话详情路由，并以 DSH `dshDesktop.browser` lease 创建受宿主批准的隔离 webview；显式铺满会话视口宽高，生成客户端由 installer 合并，vendor 上游输入保持干净 | `check-upstream-ux.mjs` 检查真实合并客户端的会话路由与 ID、每会话隔离 partition、lease 申请/释放、标记和 inert bootstrap、宿主测量高度、挂载点及 webview 的 flex 布局（内部页面高度伸展）、外链、导航失败/无 bridge 时摘要回退、等待/空数据/旧代理状态、轮询清理、无普通 iframe 与幂等/残缺拒绝；真实 DSH 视觉布局与目标服务在 webview 分区的加载需人工 |
 | W9 | `scripts/patch-bili-client.mjs` 保留手动说明并按精确上游验证名单显示可关闭提示；`scripts/patch-bili-agent.mjs` 在代理侧只读识别 DSH 内核版本，不加安装限制 | `check-upstream-ux.mjs` 验证版本查找、精确名单、未知/未测提醒、按版本记住确认、刷新重查、非阻断 UI 和链接；真机确认读到的 DSH 版本及提示视觉 |
+| W10 | `scripts/patch-bili-client.mjs` 将共享 `settings.section` / `plugins.bundle.config` 的官方 loopback UI 从普通 iframe 改为复用 `ContextWebview`；两个 slot 使用不同 lease workspace key，保留官方页面路由、导航、标题差异及外部回退入口；vendor 上游文件不改 | `check-upstream-ux.mjs` 对生成客户端实际渲染两种 panel、检查 route/config 切换/导航/外部入口/失败提示/独立 key，并全局拒绝普通 iframe；缺失 key 的部分补丁必须失败；lease 生命周期由同检查覆盖。实际 DSH 两页重新打开与视觉显示需人工 |
 
 ### 安装与运维：I1–I5
 
@@ -135,7 +136,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 
 上游 `ranxianglei/billion-context` 的 manifest 只声明 Node `>=20`，并未声明最低、最高或固定的 DSH Desktop/host 版本，也没有 `peerDependencies` 形式的 DSH 版本约束。上游文档把 DSH 列为 native plugin 客户端，说明安装方式和 transport，但不能据此推导连续的 DSH 版本范围。独立 dsh.so 市场矩阵截至 2026-12-12 记录：`billion-context@0.1.219` 在 DSH `0.2.3-alpha.2` 与 `0.2.3-alpha.4` 有 L5 运行验证通过记录；按用户决定，这两个精确上游验证点用作产品提示的豁免名单，其他版本显示“未列入上游验证清单”，不是断言不兼容。该记录仍只证明上游原包有公开实测，不代表本定制包获官方认证。W9 通过代理状态服务旁的只读 compatibility endpoint 从实际 `@deepseek-ai/dsh/package.json` 取内核版本；找不到或读取失败时归为未知并提示，不用 User-Agent、Electron 版本或产品版本猜测。用户确认按精确 DSH 版本与名单标识记住，不拦截安装或使用。
 
-本插件根 `package.json#engines` 要求 Node `^22.19.0 || >=24.0.0`。当前自动 host 门禁固定验证 `@deepseek-ai/dsh@0.2.2-rc.5` 与 Cordis 4.1.0；这是维护测试基线，不是产品推荐版本，也不是上游兼容声明。产品提示推荐 `0.2.3-alpha.4`，依据是上游市场记录；本定制构建仍需自行做真实宿主验收。
+本插件根 `package.json#engines` 要求 Node `^22.19.0 || >=24.0.0`。当前自动 host 门禁固定验证 `@deepseek-ai/dsh@0.2.3-alpha.4` 与 Cordis `~4.2.0-alpha.3`（本轮实际解析为 `4.2.0`）；该版本是本插件采用的最新精确验证基线，与产品兼容性提示的推荐版本一致，但仍不代表连续版本范围或本定制构建已获官方认证。门禁必须固定精确版本，不能跟随会漂移的 npm `latest`；改用更新版前，先核实其属于本插件支持范围并实际跑过 host 检查。真实 DSH UI/整机行为仍需另行验收。
 
 `check-all.mjs --host` 的版本检查只保护维护者误用旧缓存或错误宿主模块，服务于审计和 CI，不参与插件商店安装或 `scripts/install.mjs` 的普通安装路径。
 
@@ -161,7 +162,7 @@ node scripts/check-all.mjs --offline
 | 入口 | 范围 | 环境要求 |
 | --- | --- | --- |
 | `node scripts/check-all.mjs --offline` / `npm run check` | 20 个入口，覆盖文档/条款、版本、views、大历史 fork 证明及继承、折叠续轮、折叠边界矩阵、客户端折叠兜底、压缩闸门、图片及宿主退役兜底、图像卡与宿主预算、UX、preflight、storage、引用完整性、smoke、outbound-encoding、restart、wrapper 和完整 mock E2E | 无用户 profile/真实模型/外网访问；会开本机端口、临时 SQLite/配置和模拟 HTTP/SSE/WS 网关，并使用系统编码器 |
-| `node scripts/check-all.mjs --host --host-modules /path/to/dsh/node_modules` | runtime、ledger-runtime | 固定使用 `@deepseek-ai/dsh@0.2.2-rc.5`；入口会先核对 `@deepseek-ai/dsh/package.json`，版本不符会立即报错；真实 DSH 的 Cordis/Loader/Settings/Storage/atomic-write 等模块；Node `registerHooks` 所需版本见 engines；缺模块是未运行或失败，不是通过 |
+| `node scripts/check-all.mjs --host --host-modules /path/to/dsh/node_modules` | runtime、ledger-runtime | 固定使用 `@deepseek-ai/dsh@0.2.3-alpha.4`（Cordis 声明 `~4.2.0-alpha.3`，本轮解析 `4.2.0`）；入口会先核对 `@deepseek-ai/dsh/package.json`，版本不符会立即报错；真实 DSH 的 Cordis/Loader/Settings/Storage/atomic-write 等模块；Node `registerHooks` 所需版本见 engines；缺模块是未运行或失败，不是通过 |
 | 真实 DSH | UI、整机重载、冷加载/切模型、模型/网关与缓存 | 单独授权和记录；不作为离线自动检查的隐含结论 |
 
 macOS 图片编码用 `/usr/bin/sips`；Windows 用 PowerShell `System.Drawing`；其他平台按 PATH 探测 ImageMagick。没有后端可跳过压缩，但有后端而编码失败必须报失败。CI 在 Ubuntu 的 Node 22/24、Windows/macOS 的 Node 24 检查最终构建，源码统一 LF。

@@ -28,6 +28,7 @@ export const BANNER_MARKERS = [
 ];
 
 const count = (text, find) => text.split(find).length - 1;
+const containsOrdinaryIframe = text => /createElement\)?\s*\(\s*["\']iframe["\']/.test(text);
 
 const expectOne = (text, label, find) => {
   const hits = count(text, find);
@@ -136,7 +137,7 @@ const NATIVE_CONTEXT_HELPER = String.raw`function renderContextView(raw, t, lang
 }
 `;
 
-const CONTEXT_WEBVIEW_HELPER = String.raw`function ContextWebview({ url, workspaceKey, fallback, loadingText, unavailableText }) {
+const CONTEXT_WEBVIEW_HELPER = String.raw`function ContextWebview({ url, workspaceKey, fallback, loadingText, unavailableText, ariaLabel = "bili context details" }) {
   const mountRef = (0, import_react.useRef)(null);
   const [phase, setPhase] = (0, import_react.useState)("loading");
   (0, import_react.useEffect)(() => {
@@ -187,7 +188,7 @@ const CONTEXT_WEBVIEW_HELPER = String.raw`function ContextWebview({ url, workspa
       element.setAttribute("partition", next.partition);
       element.setAttribute("allowpopups", "");
       element.setAttribute("src", "about:blank#" + next.lease);
-      element.setAttribute("aria-label", "bili context details");
+      element.setAttribute("aria-label", ariaLabel);
       // Electron stretches its internal frame via :host { display: flex }. Block leaves it 150px tall.
       Object.assign(element.style, { display: "flex", flex: "1 1 auto", width: "100%", height: "100%", minWidth: 0, minHeight: 0, border: "0", background: "transparent" });
       if (typeof browser.onOpenRequested === "function") {
@@ -234,6 +235,70 @@ const CONTEXT_WEBVIEW_HELPER = String.raw`function ContextWebview({ url, workspa
       (0, import_react.createElement)("p", { style: { margin: "0 0 12px", opacity: 0.7, lineHeight: 1.6 } }, unavailableText), fallback) : null);
 }
 `;
+
+const SETTINGS_WEBVIEW_WORKSPACE = 'workspaceKey: titled ? "bili-context-patch:settings" : "bili-context-patch:bundle-config"';
+const SETTINGS_WEBVIEW_ROUTE = 'src: `${origin}/__bili/?embed=1&lang=${lang}${theme ? `&theme=${theme}` : ""}#/${page}`,';
+const SETTINGS_WEBVIEW_REPLACEMENT = [
+  '        (0, import_react.createElement)("div", { style: { display: "flex", width: "100%", height: EMBED_HEIGHT, minWidth: 0, minHeight: 0, overflow: "hidden", border: "1px solid rgba(127,127,127,0.4)", borderRadius: 8, background: "transparent" } },',
+  '          (0, import_react.createElement)(ContextWebview, {',
+  '            key: page + ":" + lang + ":" + (theme ?? "") + ":" + origin,',
+  '            url: origin + "/__bili/?embed=1&lang=" + lang + (theme ? "&theme=" + theme : "") + "#/" + page,',
+  '            ' + SETTINGS_WEBVIEW_WORKSPACE + ',',
+  '            fallback: null,',
+  '            loadingText: lang === "zh" ? "正在加载 bili 页面…" : "Loading bili page…",',
+  '            unavailableText: lang === "zh" ? "bili 页面无法嵌入，请使用上方按钮在浏览器中打开 Web UI。" : "The bili page could not be embedded. Use the button above to open the Web UI in a browser.",',
+  '            ariaLabel: t("title")',
+  '          })',
+  '        )',
+].join("\n");
+
+const patchSettingsWebview = (source, steps) => {
+  const signature = "  const panel = (titled) => () => {";
+  const start = source.indexOf(signature);
+  const originalEnd = source.indexOf("  const upstreamBanner =", start);
+  const patchedEnd = source.indexOf("  const ctxGate = readCtxTabFace();", start);
+  const end = originalEnd >= 0 ? originalEnd : patchedEnd;
+  if (start < 0 || end <= start) throw new Error("settings webview: panel boundaries changed");
+  let panel = source.slice(start, end);
+  const markers = [
+    SETTINGS_WEBVIEW_WORKSPACE,
+    'url: origin + "/__bili/?embed=1&lang=" + lang',
+    'ariaLabel: t("title")',
+    "The bili page could not be embedded.",
+  ];
+  const markerCounts = markers.map(marker => count(panel, marker));
+  if (markerCounts.every(hits => hits === 1)) {
+    if (containsOrdinaryIframe(panel) || !panel.includes("createElement)(ContextWebview")) {
+      throw new Error("settings webview: partial patch detected");
+    }
+    steps.push("bili settings and bundle config: already using leased webview");
+    return source;
+  }
+  if (markerCounts.some(hits => hits !== 0)) throw new Error("settings webview: partial patch detected");
+
+  if (count(panel, SETTINGS_WEBVIEW_ROUTE) !== 1) {
+    throw new Error("settings webview: official page route changed — re-derive the patch");
+  }
+  const iframeSignature = '        (0, import_react.createElement)("iframe", {';
+  if (count(panel, iframeSignature) !== 1) {
+    throw new Error("settings webview: expected exactly one official settings-page iframe");
+  }
+  const propsSignature = '{\n          src: `${origin}/__bili/?embed=1&lang=${lang}';
+  if (count(panel, propsSignature) !== 1) throw new Error("settings webview: iframe properties changed");
+  const span = uniqueBlockSpan(panel, "settings webview iframe props", propsSignature, { expression: true });
+  const replaceStart = panel.lastIndexOf(iframeSignature, span.start);
+  if (replaceStart < 0) throw new Error("settings webview: iframe expression start changed");
+  let replaceEnd = span.end;
+  if (panel[replaceEnd] !== ")") throw new Error("settings webview: iframe expression boundary changed");
+  replaceEnd += 1;
+  panel = panel.slice(0, replaceStart) + SETTINGS_WEBVIEW_REPLACEMENT + panel.slice(replaceEnd);
+  if (containsOrdinaryIframe(panel) || !panel.includes(SETTINGS_WEBVIEW_WORKSPACE) ||
+      count(panel, "createElement)(ContextWebview") !== 1) {
+    throw new Error("settings webview: replacement did not cover the complete panel");
+  }
+  steps.push("bili settings and bundle config: official pages via leased DSH webview");
+  return source.slice(0, start) + panel + source.slice(end);
+};
 
 export const DSH_COMPATIBILITY_NOTICE_MARKERS = [
   "function normalizeDshRuntimeVersion(value) {",
@@ -419,11 +484,13 @@ export const patchBiliClientBundle = (source) => {
         !text.includes('"ctx_compatibility": "兼容性说明"') || !text.includes('"ctx_compatibility": "Compatibility"') ||
         !context.includes('"aria-expanded": compatibilityOpen') || !context.includes('id: "bili-dsh-compatibility-note"') || !context.includes("hidden: !compatibilityOpen") ||
         !context.includes('height: "var(--dsh-conversation-viewport-height, calc(100vh - 144px))"') || !context.includes('width: "100%", minWidth: 0') ||
-        !text.includes("browser.acquire(workspaceKey)") || !text.includes("about:blank#") || !context || !context.includes("(0, import_react.createElement)(ContextWebview") || !context.includes("#/session/${encodeURIComponent(sessionId)}") || context.includes('createElement("iframe"')) {
+        !text.includes("browser.acquire(workspaceKey)") || !text.includes("about:blank#") || !context || !context.includes("(0, import_react.createElement)(ContextWebview") || !context.includes("#/session/${encodeURIComponent(sessionId)}") || containsOrdinaryIframe(context)) {
       throw new Error("native context: partial patch detected");
     }
     steps.push("native context: already applied");
   }
+
+  text = patchSettingsWebview(text, steps);
 
   if (BANNER_MARKERS.every((marker) => !text.includes(marker))) {
     steps.push("upstream banner: already removed");

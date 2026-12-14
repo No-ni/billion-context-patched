@@ -641,7 +641,7 @@ export const assertClientUpstreamUx = async (clientPath) => {
   const contextEnd = text.indexOf("const panel =", contextStart);
   assert.ok(contextStart >= 0 && contextEnd > contextStart, "client context component boundaries must be present");
   const contextPanel = text.slice(contextStart, contextEnd);
-  assert.doesNotMatch(contextPanel, /createElement\(\s*"iframe"/, "the detailed page must not use the blocked loopback iframe");
+  assert.doesNotMatch(contextPanel, /createElement\)?\s*\(\s*["\']iframe["\']/, "the detailed page must not use the blocked loopback iframe");
   assert.match(contextPanel, /ContextWebview/, "the full session page must use the DSH leased webview");
   assert.match(contextPanel, /"aria-expanded": compatibilityOpen/, "the compatibility explanation must be keyboard-accessible and collapsed by default");
   assert.match(contextPanel, /setCompatibilityOpen\(\(value\) => !value\)/, "the compatibility explanation must be user-toggleable");
@@ -665,6 +665,82 @@ export const assertClientUpstreamUx = async (clientPath) => {
   assert.match(webviewSource, /flex: "1 1 auto", width: "100%", height: "100%", minWidth: 0, minHeight: 0/, "the native guest element must fill both axes");
   assert.match(webviewSource, /data-sidebar-browser-frame/, "webview must carry the host-approved browser marker");
   assert.match(webviewSource, /about:blank#" \+ next\.lease/, "webview must begin on the inert lease handshake page");
+
+  // The settings.section and plugins.bundle.config slots share one panel. Exercise
+  // both registrations through that actual generated component, rather than only
+  // checking that a ContextWebview token appears somewhere in the bundle.
+  const sharedPanel = uniqueBlockSpan(text, "shared bili settings panel", "const panel = (titled) => () => {");
+  const makeSharedPanel = (titled) => {
+    const hookState = [];
+    let hookIndex = 0;
+    const origin = "http://127.0.0.1:18806";
+    const panelFactory = runInNewContext(sharedPanel.block + "\npanel;", {
+      PAGE_IDS: ["overview", "sessions", "config", "logs", "updates", "blog"],
+      PAGE_KEYS: { overview: "tab_overview", sessions: "tab_sessions", config: "tab_config", logs: "tab_logs", updates: "tab_updates", blog: "tab_blog" },
+      EMBED_HEIGHT: "min(640px, 78vh)",
+      ContextWebview: function ContextWebview() {},
+      copyText: async () => true,
+      detectHostTheme: () => "dark",
+      embedVerdicts: new Map([[origin, "ok"]]),
+      hintColumn: (hint, box) => box === null ? hint : ({ type: "div", props: {}, children: [hint, box] }),
+      import_react: {
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+        useState: initial => {
+          const index = hookIndex++;
+          if (!(index in hookState)) hookState[index] = typeof initial === "function" ? initial() : initial;
+          return [hookState[index], next => { hookState[index] = typeof next === "function" ? next(hookState[index]) : next; }];
+        },
+        useEffect: () => {},
+      },
+      openWebButton: (_origin, _t, style) => ({ type: "button", props: { "data-open-web": true, style }, children: ["open Web UI"] }),
+      probeEmbedRoute: () => {},
+      probeOrigin: () => {},
+      readOrigin: () => origin,
+      remoteMismatch: () => false,
+      renderProbeError: () => null,
+      renderRemoteBlock: () => null,
+      setTimeout: () => 1,
+      t: key => key === "nav" ? "nav-zh" : key,
+      zhDict: { nav: "nav-zh" },
+    });
+    const component = panelFactory(titled);
+    const render = () => { hookIndex = 0; return component(); };
+    return { render };
+  };
+  const walkNodes = (node, visit, parent = null) => {
+    if (Array.isArray(node)) return node.flatMap(child => walkNodes(child, visit, parent));
+    if (!node || typeof node !== "object") return [];
+    const found = visit(node, parent) ? [{ node, parent }] : [];
+    return found.concat(...(node.children ?? []).map(child => walkNodes(child, visit, node)));
+  };
+  const settingsPanelRuns = [
+    { titled: true, workspaceKey: "bili-context-patch:settings" },
+    { titled: false, workspaceKey: "bili-context-patch:bundle-config" },
+  ];
+  for (const run of settingsPanelRuns) {
+    const harness = makeSharedPanel(run.titled);
+    const initialTree = harness.render();
+    let matches = walkNodes(initialTree, node => node.type?.name === "ContextWebview");
+    assert.equal(matches.length, 1, run.workspaceKey + " must render one leased official UI guest");
+    assert.equal(matches[0].node.props.workspaceKey, run.workspaceKey, "settings and bundle config must use distinct lease partitions");
+    assert.equal(matches[0].node.props.url, "http://127.0.0.1:18806/__bili/?embed=1&lang=zh&theme=dark#/overview");
+    assert.equal(matches[0].node.props.fallback, null);
+    assert.match(matches[0].node.props.unavailableText, /bili 页面无法嵌入/);
+    assert.equal(walkNodes(initialTree, node => node.props?.["data-open-web"] === true).length, 1, "the browser fallback action must remain visible");
+    const tabs = walkNodes(initialTree, node => node.type === "button" && /^tab_/.test(String(node.children?.[0] ?? "")));
+    assert.equal(tabs.length, 6, "the shared panel must retain all official page navigation tabs");
+    const configTab = tabs.find(({ node }) => node.children[0] === "tab_config");
+    assert.ok(configTab, "the official config route must remain navigable");
+    configTab.node.props.onClick();
+    matches = walkNodes(harness.render(), node => node.type?.name === "ContextWebview");
+    assert.equal(matches[0].node.props.url.endsWith("#/config"), true, "selecting config must navigate the leased guest to the official config route");
+  }
+  assert.equal(walkNodes(makeSharedPanel(true).render(), node => node.type === "h3").length, 1, "settings.section must retain its own page heading");
+  assert.equal(walkNodes(makeSharedPanel(false).render(), node => node.type === "h3").length, 0, "bundle config must not gain the settings-only heading");
+  const ordinaryIframePattern = /createElement\)?\s*\(\s*["']iframe["']/;
+  assert.match('(0, import_react.createElement)("iframe", {})', ordinaryIframePattern, "the regression must recognize the upstream transpiled iframe syntax");
+  assert.doesNotMatch(text, ordinaryIframePattern, "no official loopback UI in the merged client may use a host-blocked ordinary iframe");
+  console.log("  OK settings.section and plugins.bundle.config render the official UI through separate DSH leases");
 
   const reactNode = (type, props, ...children) => ({ type, props: props ?? {}, children });
   const eventHandlers = new Map();
@@ -796,8 +872,12 @@ export const assertClientUpstreamUx = async (clientPath) => {
   assert.equal(oddKeys.children[3].children[1].children[0], "toString", "inherited object keys must not become React children");
   const partialNative = text.replace('contextViewPresent: Object.prototype.hasOwnProperty.call(o, "contextView"),', "");
   assert.throws(() => patchBiliClientBundle(partialNative), /partial patch detected/);
-  const partialGuest = text.replace("function ContextWebview({ url, workspaceKey, fallback, loadingText, unavailableText })", "function BrokenContextWebview({ url, workspaceKey, fallback, loadingText, unavailableText })");
+  const partialGuest = text.replace("function ContextWebview({ url, workspaceKey, fallback, loadingText, unavailableText, ariaLabel =", "function BrokenContextWebview({ url, workspaceKey, fallback, loadingText, unavailableText, ariaLabel =");
+  assert.notEqual(partialGuest, text, "the partial helper fixture must actually mutate the generated client");
   assert.throws(() => patchBiliClientBundle(partialGuest), /partial patch detected/);
+  const partialSettingsGuest = text.replace('workspaceKey: titled ? "bili-context-patch:settings" : "bili-context-patch:bundle-config",', 'workspaceKey: titled ? "bili-context-patch:settings" : "bili-context-patch:settings",');
+  assert.throws(() => patchBiliClientBundle(partialSettingsGuest), /settings webview: partial patch detected/,
+    "a shared panel with a missing independent lease key must not be accepted as already patched");
   const clippedGuest = text.replace('Object.assign(element.style, { display: "flex"', 'Object.assign(element.style, { display: "block"');
   assert.throws(() => patchBiliClientBundle(clippedGuest), /partial patch detected/, "do not classify a clipped guest as already patched");
   assert.equal(patchBiliClientBundle(text).text, text, "published client is not the fully patched, idempotent result");

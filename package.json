@@ -1,6 +1,6 @@
 {
   "name": "bili-context-patch",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "billion-context, patched: verified snapshot reuse, fork inheritance, request-body compression, and the model-request accelerator in one plugin.",
   "license": "MIT",
   "repository": {
@@ -49,7 +49,7 @@
     }
   },
   "patchBuild": {
-    "id": "6de806c97bcbe245b4dc0c39f07506be36933b940103fc97dc19c66e49dd5971",
-    "createdAt": "2026-12-13T14:08:15.579Z"
+    "id": "fb4f5480f58ac013a406aca73a232bc42197a37881f7a7f01bb38127269187b0",
+    "createdAt": "2026-12-14T04:57:48.522Z"
   }
 }
