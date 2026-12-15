@@ -34,7 +34,11 @@ jobs:
       - run: git diff --exit-code
       - run: node scripts/check-all.mjs --offline
   host:
-    name: host integration (published DSH)
+    name: host integration (DSH ${{ matrix.dsh }})
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh: ['0.2.3-alpha.4', '0.3.0-rc.1']
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -47,12 +51,12 @@ jobs:
           node-version: '24'
       - run: node scripts/install.mjs --build
       # The host checks need the real DSH runtime (cordis services, settings and
-      # the atomic writer). Pin the published package instead of a developer
-      # machine: the pinned version is the API surface this plugin claims.
+      # the atomic writer). Pin both maintained baselines instead of a developer
+      # machine or npm latest; each matrix entry checks its exact host version.
       - name: Install the published DSH host modules
         run: |
           mkdir -p "$RUNNER_TEMP/dsh-host"
           cd "$RUNNER_TEMP/dsh-host"
           npm init -y >/dev/null
-          npm i --no-audit --no-fund @deepseek-ai/dsh@0.2.3-alpha.4
-      - run: node scripts/check-all.mjs --host --host-modules "$RUNNER_TEMP/dsh-host/node_modules"
+          npm i --no-audit --no-fund @deepseek-ai/dsh@${{ matrix.dsh }}
+      - run: node scripts/check-all.mjs --host --host-modules "$RUNNER_TEMP/dsh-host/node_modules" --host-version "${{ matrix.dsh }}"

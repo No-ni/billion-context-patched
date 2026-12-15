@@ -41,6 +41,7 @@ import { patchAcceleratorSources } from "./patch-accelerator.mjs";
 import { patchBiliClientBundle } from "./patch-bili-client.mjs";
 import { patchBiliAgentBundle, patchBiliSplitDist } from "./patch-bili-agent.mjs";
 import { patchBiliCompactionGate } from "./patch-bili-compaction-gate.mjs";
+import { patchWrapperRetryPolicy } from "./patch-wrapper-layer.mjs";
 import { assertAgentUpstreamUx } from "./check-upstream-ux.mjs";
 
 const WRAPPER = "bili-context-patch";
@@ -256,7 +257,7 @@ if (!dryRun && candidateBuild) {
   stagedAgent = join(stage, "dsh-native.mjs");
   writeFileSync(stagedAgent, patchedBiliAgent.text);
   execFileSync(process.execPath, ["--check", stagedAgent], { stdio: ["ignore", "ignore", "inherit"], timeout: 10000 });
-  if (!splitCandidate) assertAgentUpstreamUx(stagedAgent);
+  assertAgentUpstreamUx(splitCandidate ? join(stagedDist, "agent/dsh-native.js") : stagedAgent);
 }
 const smokeTarget = stagedBuild;
 // A build that fails its own smoke test never replaces a working one. The call
@@ -593,7 +594,9 @@ const wrapperLayer =
   "    - id: " + WRAPPER + "\n" +
   "      name: " + WRAPPER + "\n" +
   disableRows +
-  stripInserts(layerHead).replace(/\s+$/, "") +
+  "# Wrapper retry policy retains upstream codes and includes INVALID_TOOL_ARGUMENTS\n" +
+  "# (DSH 0.3 default) and MALFORMED_RESPONSE; user profile overrides stay last.\n" +
+  patchWrapperRetryPolicy(stripInserts(layerHead)).replace(/\s+$/, "") +
   "\n";
 
 const wrapperManifestPath = join(here, "..", "package.json");

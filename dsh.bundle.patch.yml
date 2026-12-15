@@ -20,6 +20,8 @@
   disabled: !!js '!ctx[Symbol.for("cordis.entry")]?.fiber?.uid'
 - id: model-request-accelerator
   disabled: !!js '!ctx[Symbol.for("cordis.entry")]?.fiber?.uid'
+# Wrapper retry policy retains upstream codes and includes INVALID_TOOL_ARGUMENTS
+# (DSH 0.3 default) and MALFORMED_RESPONSE; user profile overrides stay last.
 # billion-context dsh bundle layer (#949).
 # Mounted automatically when the profile's package.json lists billion-context
 # in dsh.profile.bundles (`dsh plugin --profile <name> add billion-context`);
@@ -75,9 +77,9 @@
   config:
     retryPolicy:
       mode: normal
-      retryableCodes: [EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, MALFORMED_RESPONSE]
+      retryableCodes: [EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, MALFORMED_RESPONSE, INVALID_TOOL_ARGUMENTS]
 - id: llm-deepseek-account
   config:
     retryPolicy:
       mode: normal
-      retryableCodes: [EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, MALFORMED_RESPONSE]
+      retryableCodes: [EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, MALFORMED_RESPONSE, INVALID_TOOL_ARGUMENTS]

@@ -174,7 +174,7 @@ function scope(services = {}) {
     "- id: unrelated",
     "  config: {keep: true}",
     "- id: bili-native",
-    '  disabled: !!js ctx.loader.store["bili-context-patch"]',
+    '  disabled: !!js \'!!(ctx.fiber.entry.subtree.store["bili-context-patch"]?.disabled === false)\'',
     "- id: bili-compaction-gate",
     "  disabled: !!js ctx.featureFlag",
     "",
@@ -214,12 +214,63 @@ function scope(services = {}) {
   assert.equal(splitRows.find((row) => row.id === "model-request-accelerator").disabled.__jsExpr, "ctx.featureFlag");
   assert.equal(rewriteUpstreamPatch(split.text).text, split.text);
   const followAlias = rewriteUpstreamPatch([
-    "- &old {id: bili-native, disabled: !!js 'ctx.loader.store[\"bili-context-patch\"]'}",
+    "- &old {id: bili-native, disabled: !!js '!!(ctx.fiber.entry.subtree.store[\"bili-context-patch\"]?.disabled === false)'} # old follow anchor",
     "- id: unrelated",
     "  config: *old",
     "",
   ].join("\n"));
   assert.equal(parse(followAlias.text)[0].config.id, "bili-native");
+  assert.equal(parse(followAlias.text)[0].config.disabled.__jsExpr,
+    '!!(ctx.fiber.entry.subtree.store["bili-context-patch"]?.disabled === false)');
+  assert(followAlias.text.includes("old follow anchor"));
+  assert.equal(rewriteUpstreamPatch(followAlias.text).text, followAlias.text);
+
+  // b89b43f's installer emitted only this expression, not every mention of the wrapper.
+  const knownFollow = '!!(ctx.fiber.entry.subtree.store["bili-context-patch"]?.disabled === false)';
+  const authored = [
+    'ctx.loader.store["bili-context-patch"]',
+    'ctx.featureFlag || ctx.loader.store["bili-context-patch"]',
+    knownFollow + ' || ctx.featureFlag',
+    'ctx.featureFlag && (' + knownFollow + ')',
+    '"bili-context-patch" === ctx.selectedPackage',
+    knownFollow.replace('=== false', '!== true'),
+    knownFollow.replace('"bili-context-patch"', '"bili-context-patch-other"'),
+    knownFollow + ' /* user condition */',
+  ];
+  for (const id of ["bili-native", "bili-compaction-gate", "model-request-accelerator"]) {
+    for (const expression of authored) {
+      const custom = `# user condition\n- id: ${id}\n  disabled: &condition !!js '${expression}' # keep condition\n- id: unrelated\n  config: {condition: *condition}\n`;
+      assert.equal(rewriteUpstreamPatch(custom).text, custom, "preserve custom condition: " + expression);
+      const withLegacy = "- id: model-request-accelerator\n  config: {timing: false}\n" + custom;
+      const result = rewriteUpstreamPatch(withLegacy);
+      const rows = parse(result.text);
+      assert.equal(rows.find((row) => row.id === id).disabled.__jsExpr, expression);
+      assert.equal(rows.find((row) => row.id === "unrelated").config.condition.__jsExpr, expression);
+      assert(result.text.includes("&condition") && result.text.includes("*condition"));
+      assert(result.text.includes("keep condition") && result.text.includes("user condition"));
+      assert.equal(rewriteUpstreamPatch(result.text).text, result.text);
+      const referenced = `- id: expression-source\n  config: {condition: &authored !!js '${expression}'}\n- id: ${id}\n  disabled: *authored # keep alias condition\n`;
+      assert.equal(rewriteUpstreamPatch(referenced).text, referenced, "preserve aliased custom condition: " + id);
+      const moved = rewriteUpstreamPatch("- id: model-request-accelerator\n  config: {timing: false}\n" + referenced);
+      assert.equal(parse(moved.text).find((row) => row.id === id).disabled.__jsExpr, expression);
+      assert(moved.text.includes("*authored") && moved.text.includes("keep alias condition"));
+      assert.equal(rewriteUpstreamPatch(moved.text).text, moved.text);
+    }
+    const old = `# generated follow\n- id: ${id}\n  disabled: !!js '${knownFollow}' # keep follow comment\n`;
+    const result = rewriteUpstreamPatch(old);
+    assert.deepEqual(parse(result.text), [], "remove exact known follow: " + id);
+    assert(result.text.includes("generated follow") && result.text.includes("keep follow comment"));
+    assert.equal(rewriteUpstreamPatch(result.text).text, result.text);
+    const referenced = `- id: expression-source\n  config: {condition: &generated !!js '${knownFollow}'}\n- id: ${id}\n  disabled: *generated # known alias\n`;
+    const removedAlias = rewriteUpstreamPatch(referenced);
+    assert.equal(parse(removedAlias.text).some((row) => row.id === id), false);
+    assert.equal(parse(removedAlias.text)[0].config.condition.__jsExpr, knownFollow);
+    assert(removedAlias.text.includes("known alias"));
+    assert.equal(rewriteUpstreamPatch(removedAlias.text).text, removedAlias.text);
+    const extra = old + "  intercept: [user-service]\n";
+    assert.equal(rewriteUpstreamPatch(extra).text, extra, "other authored fields prevent follow removal");
+  }
+  console.log("  OK profile follows: custom conditions preserved, exact historical rules removed, aliases/comments/tags and idempotence");
 
   const aliased = [
     "- id: shared",

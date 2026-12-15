@@ -1,6 +1,6 @@
 # 自修复记录
 
-本文件登记「上游主线尚未修复、由本仓库自行修复」的行为，与 [SPEC.md](SPEC.md) 的稳定条款一一对应。合并、rebase、替换 vendor 或升级上游之前必须先读本文，逐条判断上游是否已经修复：
+本文件登记上游尚未修复的本地补丁，以及本包装包自有实现的适配与修复；两类来源分节标明，与 [SPEC.md](SPEC.md) 的稳定条款一一对应。「此前已有」不代表官方上游已有。合并、rebase、替换 vendor 或升级上游之前必须先读本文，逐条判断上游是否已经提供等价行为：
 
 - **上游已提供等价实现**：删除对应的补丁步骤（锚点被上游改动时补丁器会直接失败，不会静默跳过），在 [MAINTENANCE.md](MAINTENANCE.md) 中把实现位置改为上游来源，并把下表对应行标为「已被上游 \`<提交>\` 替代」。保留审计记录，不删除本文。
 - **上游仍未修复**：保留补丁步骤，按「合并时复核」列在候选构建上重新验证，并把新的上游基线写进本页。
@@ -17,6 +17,46 @@
 | SF-06 | B31 | 压缩引用已有稳定 ID，但出站仍携带大量已覆盖历史 | 固定上游 `191af192` 中，OpenAI watermark 的 SQLite 窗口以协议消息计数判断核心消息 ID 能否沿用。助手拆为推理与工具调用后两种计数不同 | 按原解析窗口的核心消息数量，从 Stage 0 已绑定的列表取尾段落库 | 固定上游 `191af192` 无等价实现 | 用 `check-e2e-mock.mjs` 校验拆分消息在压缩前即可按引用找回，及两次压缩后实际出站。上游提供等价实现时保留回归并登记来源 |
 | SF-07 | B32 | 切换供应商后首轮出站带旧推理；续轮命中快速路径时误标宿主压缩并裁剪引用，留下 active 块仍覆盖但引用缺失的半清理状态 | 固定上游 `191af192` 的快照按尾部拼接，推断式边界只用 ID 重合率，未消费有序历史连续性；快速路径续轮跳过已存历史核验，重锚出的新宿主 ID 未进入引用映射，边界清理也不保护活动块 | 0.8.7 起：OpenAI 全量重发比较已存历史并证明仅移除旧推理，渲染、覆盖对账和边界判断共用证明。0.8.8 补充：快速路径续轮同样核验，`reasoningOnlyResidual` 作为已解释结果；重放宿主 ID 以别名进入 `messageRefs.byRaw`，`byRef` 仍指向稳定 ID；重放行继承稳定时间戳；`applyCompactionArchive` 保留活动块引用的 ID。补丁器整体替换 0.8.7 注入，避免旧返回行和重复参数 | 固定上游 `191af192` 无等价实现；0.8.8 仍为本地补丁 | 用 `check-fold-seam.mjs --reasoning-replay` 与 [B32 审计](audits/2026-12-01-openai-reasoning-replay.md)、[快速路径续轮审计](audits/2026-12-09-model-switch-fastpath-replay.md) 复核；候选须覆盖再次整体重分配 ID 与真实改写负向用例。上游若提供等价实现，保留回归并登记来源 |
 | SF-08 | B33 | 大历史 fork 首轮重新发送全部原文，输入从约 67k 暴涨到 657k token；普通压缩随后重新恢复 | 固定 `191af192` 的全量重发优化将 `messages` 暂置 null，`preparePluginWireMetadata` 却在物化前检查该占位；`messages ?? input ?? contents` 得到 undefined，被当成不支持文本比较并写入父会话。相同请求哈希让旧错误判定继续保留 | 0.8.9：proxy/native 共用 `patch-fork-wire.mjs`，延迟路径按真实消息跨度逐条核验，证明版本触发同哈希旧判定刷新及持久化；不放宽真实不支持内容和 fork 完整性门 | 固定上游 `191af192` 无等价实现 | `check-fork-wire.mjs` 验证两种解析及旧构建对照；`check-e2e-mock.mjs --fork-only` 验证完整 native 收养、首轮摘要/体积、HIT/MISS、重启/孙 fork/旧判定更新、分叉与附件/冲突拒绝。上游替代须保留同等首轮出站回归 |
+
+## 2026-12-14：0.9.2 的独立宿主适配修复
+
+固定来源仍为 bili npm `0.1.219`（构建 `9c4e7d4b4e6df7272387fee4f18ad6fac55d2c8b`）及 accelerator `2.3.0`。宿主样本为本机 ASAR 的 DSH `0.3.0-rc.1`，没有替换上游基线；下列缺口在该固定产物上确认，未宣称查询了最新上游主线。
+
+| 编号 | 条款 | 症状与根因 | 独立修复入口 | 升级时复核 |
+| --- | --- | --- | --- | --- |
+| SF-09 | W9 | 外部 Node 代理不在 Electron ASAR 的包目录；初次 null 被永久缓存 | `patch-dsh-runtime.mjs`：宿主读真实 manifest，经 env/watcher/heartbeat 传递，未知可恢复、存活冲突为未知 | `check-dsh-runtime.mjs`；保留 ASAR 分离与旧 helper 对照，不扩大精确名单 |
+| SF-10 | W5 | 0.3 fork 改走 createFromData，且 header 已在此前持久化；旧 shim 只包 create | `lib/fork-lineage.js`：双 AgentRegistry 入口和可选 sessionData.create 前置补齐 | `check-runtime.mjs`、`check-fork-host.mjs`；真实冷恢复、并发/嵌套与已有字段不得丢失 |
+| SF-11 | W3 | 未注入上下文查 agentPresets 的异常被吞，一次失败后不再包 runtime register；Cordis 方法代理还会改变调用者归属 | `patch-bili-compaction-gate.mjs`：可选服务注入、原始 registry、保留 this 的 function wrapper、生命周期恢复 | `check-compaction-gate.mjs`、`check-compaction-host.mjs`；直接/嵌套、迟到/重载及 native off |
+| SF-12 | W10 | 合并客户端仍用 billion-context 作为 bundle config key，管理器按实际包名查不到 | `patch-bili-client.mjs`：唯一注册锚点改为 bili-context-patch | `check-wrapper-compat.mjs` 执行实际 apply 与真实 manager ledger；旧 key 必须复现失败 |
+| SF-13 | W3 | 组合层完整覆盖 retryableCodes，丢失 0.3 默认 INVALID_TOOL_ARGUMENTS | `patch-wrapper-layer.mjs`：保留全部来源码，补新默认和 MALFORMED_RESPONSE | `check-wrapper-compat.mjs`：真实 resolver、未来码保留、用户覆盖和旧层对照 |
+| SF-14 | IMG-10a | 预算、备份和删除逻辑只识别旧 PI dict，独立 provider 行得到零操作 | `lib/defaults.js`：由真实运行插件/schema/provider 证明独立行身份，再按根路径预算 | `check-image-budget.mjs`、`check-image-budget-host.mjs`；dict/独立行、删除、重启、用户后改、冲突隔离和非 PI 拒绝 |
+
+这些是本项目的独立适配，不记作上游新增功能；用户授权的独立 PI 行扩展已登记 SPEC 决策记录。每次更新须判断宿主/上游是否提供等价实现，替代时保留同等回归和证据。详细验证、安装及未覆盖范围见 [0.9.2 适配审计](audits/2026-12-14-dsh-030-compat-fixes.md)。
+
+## 2026-12-15：自有实现的生命周期与首次迁移修复
+
+本节六项均来自本包装包自己的代码，不是官方 bili/accelerator 的既有缺陷。SF-15、SF-16 是 SF-14 独立 PI 行扩展的遗漏；其余是自有代码此前已存在的边界问题。版本保持 0.9.2，实际验证与构建标识见 [本轮记录](audits/2026-12-15-own-lifecycle-fixes.md)。
+
+| 编号 | 条款 | 自有问题与修复范围 | 回归入口 |
+| --- | --- | --- | --- |
+| SF-15 | IMG-10a | 独立 PI 行暂时不可见/disabled 被当成删除；改为区分删除证据与活动快照缺失，保留原预算恢复记录 | `check-image-budget.mjs`、`check-image-budget-host.mjs` |
+| SF-16 | IMG-10a | 第二个 writer 误删本 context 看不到的 root 备份；按稳定 writer 身份与活实例 claim 管理归属，保留其他 writer 记录 | 两个 image-budget 入口；真实隔离 host 与冷恢复 |
+| SF-17 | IMG-10a | read/merge/rename 没有全程互斥，并发提交丢不同键；完整事务持锁、唯一临时文件、异常回收 | `check-image-budget.mjs` 内的实际 Node worker 回归 |
+| SF-18 | W5 | fork shim 多 owner FIFO 销毁留下失活前驱；共享 owner 与描述符恢复，中途安装失败撤销已装包装 | `check-fork-host.mjs --unit-only` 及显式真实 host |
+| SF-19 | I3 | 跟随表达式只按包含包名判断，误删用户附加条件；只识别本包精确历史生成式 | `check-wrapper.mjs`、`check-runtime.mjs` |
+| SF-20 | I3 | 只拒绝 package-moved，忽略 module-comparison/pending；按真实 HMR 结果保留未完成状态，要求包装 entry 已生效 | `check-runtime.mjs` |
+
+官方固定 `billion-context@0.1.219` 的后端 `fallback` 与客户端 `viaFallback` 字段错配及归属判断已在原包中存在，本 fork 详情 WebView 接入放大其可见影响；上一轮按「只修自有」授权不修改，当轮仍是已知未修问题；后续单独授权与本地修复见下方 SF-21，不追溯改写上一轮范围。未核查官方最新主线的修复状态，不宣称整包无缺陷或可发布。
+
+## 2026-12-15：官方 fallback/viaFallback 错配与会话串页（SF-21）
+
+这是上一轮「只修自有」范围之外的后续授权，不是 SF-15–SF-20 的来源改判。固定官方 bili npm `0.1.219` / build `9c4e7d4b4e6df7272387fee4f18ad6fac55d2c8b` 中，后端 `handlePluginStatus` 的 latest fallback 返回 `fallback: true`，官方 parser 只读 `viaFallback`，官方 `sessionOurs` 也已存在；本 fork 的完整详情 WebView 接入使同用户其他会话详情可见。主线程进一步核实真实 route 在 latest session 缺 conversation 反向索引时，`conversationIdForSession(latest.id) ?? conversationId` 可把请求 host 写回响应，故 fallback 声称同 host 也不证明归属。本轮未查询官方 latest、未升级 vendor，不能据此推断官方最新修复状态。
+
+| 编号 | 条款 | 官方既有问题与本地修复 | 永久回归与当前状态 |
+| --- | --- | --- | --- |
+| SF-21 | W8 | 在 `scripts/patch-bili-client.mjs` 将 parser 规范化为 `viaFallback = o.fallback === true \|\| o.viaFallback === true`；宿主 ID 已知时只接受有效 `status.ok === true`、`status.viaFallback !== true` 且 conversationId 严格等于宿主；所有 latest fallback（含声称同 host）均拒绝，不改后端 wire；无 host 保留全局 latest。framed 另要求有效 status 且 `status.sessionId === sessionId`，失败不可显示陈旧 guest；无数据/首包等待/旧代理/外链/lease 导航边界不变 | `scripts/check-upstream-ux.mjs`：真实 route 输出 → 真实 parser → 实际 contextPanel，foreign/已知 host fallback guest 0 / 非 fallback 同 conversation guest 1；真实后端无 conversation mapping 回填 host 和声称同 host fallback 负向、missing/malformed/false/legacy/conflicting flags、坏 conversationId、无 host、sessionId 不一致、切换/刷新晚到和失败；exact old migration、最终字节幂等、partial/duplicate fail-closed 和固定旧行为动态负向。永久 fixture 为 `scripts/fixtures/context-session-ownership.mjs`；最终构建与隔离验证结果见下方独立审计 |
+
+用户已授权本地修复，官方提供等价实现后切换；不是按版本号自动删除本地补丁。替代必须固定官方版本及完整 commit/build 来源，移除本地块后在最终产物上通过同等 route → parser → contextPanel 动态正反检查及幂等门禁，并保留 SF-21 编号、来源和 test 映射；anchor 漂移、already patched 或版本变化不能证明等价。版本保持 0.9.2，仅限仓库和隔离测试，不安装、重启、提交、推送或发布；真实 UI、长期和断电尚未完整验收。计划、后续证据与未覆盖项见 [会话 fallback 修复审计](audits/2026-12-15-session-fallback-fix.md)；[上一轮审计](audits/2026-12-15-own-lifecycle-fixes.md) 的未修结论保留为当轮历史事实。
 
 ## 复核命令
 

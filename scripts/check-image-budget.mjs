@@ -5,6 +5,8 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { imageBudgetOps, installImageBudgetDefaults } from "../lib/defaults.js";
+import { checkPiBackupRegressions } from "./fixtures/image-budget-backups.mjs";
+import { fileURLToPath } from "node:url";
 
 let checks = 0;
 const check = (name, fn) => {
@@ -116,6 +118,45 @@ check("an untouched catalog route is never given a profile", () => {
 });
 check("a stored but malformed PI profile fails closed", () => {
   assert.deepEqual(imageBudgetOps({}, row("llm-pi-ai", { providers: { test: "inline" } }), pi()), []);
+});
+
+const rootRoute = native("hand-declared", "renamed-route");
+const providerEntry = (ns = rootRoute.settingsNs, provider = rootRoute.provider) => ({
+  options: { id: ns, config: { provider } },
+  fiber: { runtime: { name: "llm-pi-ai-provider", Config: { dict: {
+    provider: { type: "string", meta: { required: true } },
+    ...Object.fromEntries(["requestImageMaxBytes", "requestImagePixelBudget", "maxRequestImageBytes"].map(key =>
+      [key, { type: "number", meta: { volatile: true } }])),
+  } } } },
+});
+check("an independent PI row is identified by its loaded plugin schema and authored provider", () => {
+  const descriptor = row(rootRoute.settingsNs, {}, {});
+  const entry = providerEntry();
+  assert.deepEqual(imageBudgetOps({}, descriptor, rootRoute, entry), [
+    { op: "set", path: ["requestImageMaxBytes"], value: 153600 },
+    { op: "set", path: ["requestImagePixelBudget"], value: 1440000 },
+    { op: "set", path: ["maxRequestImageBytes"], value: 2097152 },
+  ]);
+  assert.deepEqual(imageBudgetOps({ requestImageMaxBytes: 120000, requestImagePixelBudget: 800000, maxRequestImageBytes: 900000 }, descriptor, rootRoute, entry).map(op => op.value), [120000, 800000, 900000]);
+  assert.deepEqual(imageBudgetOps({}, descriptor, rootRoute), [], "provider and row ids alone do not prove PI identity");
+  assert.deepEqual(imageBudgetOps({}, descriptor, rootRoute, providerEntry(rootRoute.settingsNs, "wrong")), []);
+  entry.fiber.runtime.name = "another-provider";
+  assert.deepEqual(imageBudgetOps({}, descriptor, rootRoute, entry), []);
+  entry.fiber.runtime.name = "llm-pi-ai-provider";
+  delete entry.fiber.runtime.Config.dict.requestImageMaxBytes;
+  assert.deepEqual(imageBudgetOps({}, descriptor, rootRoute, entry), []);
+});
+check("PI dict and root expressions are never replaced with a numeric budget", () => {
+  for (const key of ["requestImageMaxBytes", "requestImagePixelBudget", "maxRequestImageBytes"]) {
+    const value = { [key]: { __jsExpr: "custom.limit" } };
+    assert.deepEqual(imageBudgetOps({}, row("llm-pi-ai", { providers: { test: value } }, { providers: { test: value } }), pi()), []);
+    const entry = providerEntry();
+    Object.assign(entry.options.config, value);
+    assert.deepEqual(imageBudgetOps({}, row(rootRoute.settingsNs, {}, {}), rootRoute, entry), []);
+    assert.deepEqual(imageBudgetOps(value, row(rootRoute.settingsNs, {}, {}), rootRoute, providerEntry()), []);
+  }
+  assert.deepEqual(imageBudgetOps({}, row("llm-pi-ai", { providers: { __jsExpr: "profiles" } }), pi()), []);
+  assert.deepEqual(imageBudgetOps({}, row("llm-pi-ai", { providers: { test: {} } }), { ...pi(), provider: "wrong" }), []);
 });
 
 const home = mkdtempSync(join(tmpdir(), "bili-image-budget-"));
@@ -401,8 +442,10 @@ try {
     const second = boot();
     await pause(50);
     await second.dispose();
-    assert.deepEqual(rows3[0].user.providers.fresh, { api: "openai-completions", baseURL: "https://fresh.test/v1" }, "a fresh process must restore the fields the previous process recorded");
+    assert.equal(rows3[0].user.providers.fresh.requestImageMaxBytes, 153600,
+      "a second live instance must not restore underneath the original writer");
     await first.dispose();
+    assert.deepEqual(rows3[0].user.providers.fresh, { api: "openai-completions", baseURL: "https://fresh.test/v1" }, "the last live instance restores the previous process's named/legacy fields");
     assert.ok(!existsSync(backupPath3), "restoring every recorded field must remove the backup file");
     console.log("  OK a restart restores the fields recorded by the previous process");
     checks++;
@@ -604,6 +647,146 @@ try {
   } finally {
     rmSync(home6, { recursive: true, force: true });
   }
+  // Independent rows also need a backup when teardown races a pending write.
+  // Root identity is obtained from the actual entry, not the namespace label.
+  const rootHome = mkdtempSync(join(tmpdir(), "bili-image-budget-root-inflight-"));
+  let rootDispose, releaseRoot;
+  try {
+    const path = join(rootHome, "bili.json");
+    writeFileSync(path, "{}");
+    const entry = providerEntry();
+    const rootRows = [row(rootRoute.settingsNs, {}, {})];
+    let started = false;
+    const services = {
+      configEditor: { entries: () => [entry] },
+      llm: { listConfigurableProviders: () => [rootRoute] },
+      settings: {
+        describe: () => rootRows.map(descriptor => ({ ...descriptor })),
+        mutate: async (ns, ops, revision) => {
+          assert.equal(revision, rootRows[0].revision);
+          if (!started) {
+            started = true;
+            await new Promise(resolve => { releaseRoot = resolve; });
+          }
+          for (const op of ops) for (const target of [entry.options.config, rootRows[0].user, rootRows[0].value]) {
+            if (op.op === "unset") delete target[op.path[0]];
+            else target[op.path[0]] = op.value;
+          }
+          rootRows[0].revision++;
+        },
+      },
+    };
+    installImageBudgetDefaults({ inject: (_, callback) => callback({
+      get: name => services[name], effect: effect => { rootDispose = effect(); }, on: () => {},
+    }) }, { ready: Promise.resolve(true), configPath: () => path, readConfig: path => JSON.parse(readFileSync(path, "utf8")) });
+    await eventually(() => started);
+    const done = rootDispose();
+    releaseRoot();
+    await done;
+    assert.deepEqual(entry.options.config, { provider: rootRoute.provider });
+    assert.ok(!existsSync(path + ".image-budget-backup.json"));
+    console.log("  OK disposing during an independent root-row write records and restores every field");
+    checks++;
+  } finally {
+    releaseRoot?.();
+    if (rootDispose) await rootDispose();
+    rmSync(rootHome, { recursive: true, force: true });
+  }
+  const optionalHome = mkdtempSync(join(tmpdir(), "bili-image-budget-editor-"));
+  let optionalDispose;
+  try {
+    const path = join(optionalHome, "bili.json");
+    writeFileSync(path, "{}");
+    const entry = providerEntry();
+    const optionalRows = [row(rootRoute.settingsNs, {}, {}), row("llm-pi-ai", { providers: { test: {} } }, { providers: { test: {} } })];
+    let rejectRoot = false, rootAttempts = 0;
+    const services = {
+      llm: { listConfigurableProviders: () => [rootRoute, pi()] },
+      settings: {
+        describe: () => optionalRows.map(descriptor => ({ ...descriptor })),
+        mutate: async (ns, ops, revision) => {
+          const target = optionalRows.find(descriptor => descriptor.ns === ns);
+          assert.equal(target.revision, revision);
+          if (rejectRoot && ns === rootRoute.settingsNs) {
+            rootAttempts++;
+            const error = new Error("fixture root conflict");
+            error.code = "SETTINGS_CONFLICT";
+            throw error;
+          }
+          for (const op of ops) for (const raw of [target.user, target.value, ...(ns === rootRoute.settingsNs ? [entry.options.config] : [])]) {
+            let value = raw;
+            for (const segment of op.path.slice(0, -1)) value = value[segment] ??= {};
+            if (op.op === "unset") delete value[op.path.at(-1)];
+            else value[op.path.at(-1)] = op.value;
+          }
+          target.revision++;
+        },
+      },
+    };
+    let editorReady;
+    const listeners = new Map();
+    const boot = () => {
+      installImageBudgetDefaults({ inject: (_, callback) => callback({
+        get: name => services[name], effect: effect => { optionalDispose = effect(); },
+        on: (event, callback) => listeners.set(event, callback),
+        inject: (dependencies, callback) => { assert.deepEqual(dependencies, ["configEditor"]); editorReady = callback; },
+      }) }, { ready: Promise.resolve(true), configPath: () => path, readConfig: path => JSON.parse(readFileSync(path, "utf8")) });
+    };
+    boot();
+    await eventually(() => optionalRows[1].user.providers.test.requestImageMaxBytes === 153600);
+    assert.equal(entry.options.config.requestImageMaxBytes, undefined, "a missing editor must reject only root identity, not block the dict");
+    services.configEditor = { entries: () => { throw new Error("fixture editor is restarting"); } };
+    const warnings = [], originalWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.join(" "));
+    try {
+      writeFileSync(path, JSON.stringify({ requestImageMaxBytes: 120000 }));
+      listeners.get("settings/document-updated")();
+      await eventually(() => optionalRows[1].user.providers.test.requestImageMaxBytes === 120000);
+      assert.equal(entry.options.config.requestImageMaxBytes, undefined);
+      assert.ok(warnings.some(message => message.includes("fixture editor is restarting")));
+      writeFileSync(path, "{}");
+      listeners.get("settings/document-updated")();
+      await eventually(() => optionalRows[1].user.providers.test.requestImageMaxBytes === 153600);
+    } finally { console.warn = originalWarn; }
+    services.configEditor = { entries: () => [entry] };
+    editorReady();
+    await eventually(() => entry.options.config.requestImageMaxBytes === 153600);
+    const conflictWarnings = [], conflictWarn = console.warn;
+    console.warn = (...args) => conflictWarnings.push(args.join(" "));
+    try {
+      rejectRoot = true;
+      writeFileSync(path, JSON.stringify({ requestImageMaxBytes: 120000 }));
+      listeners.get("settings/document-updated")();
+      await eventually(() => optionalRows[1].user.providers.test.requestImageMaxBytes === 120000);
+      assert.equal(rootAttempts, 4, "root conflict retries are bounded to the current route");
+      assert.equal(entry.options.config.requestImageMaxBytes, 153600);
+      assert.ok(conflictWarnings.some(message => message.includes("fixture root conflict")));
+      rejectRoot = false;
+      writeFileSync(path, "{}");
+      listeners.get("settings/document-updated")();
+      await eventually(() => optionalRows[1].user.providers.test.requestImageMaxBytes === 153600);
+    } finally { rejectRoot = false; console.warn = conflictWarn; }
+    delete services.configEditor;
+    listeners.get("settings/document-updated")();
+    await pause(30);
+    const backupPath = path + ".image-budget-backup.json";
+    assert.ok(readFileSync(backupPath, "utf8").includes(rootRoute.settingsNs), "a temporarily unavailable editor must not prune the root backup");
+    await optionalDispose();
+    assert.equal(optionalRows[1].user.providers.test.requestImageMaxBytes, undefined, "dict restore does not depend on editor identity");
+    assert.equal(entry.options.config.requestImageMaxBytes, 153600, "missing editor leaves root untouched with a restorable backup");
+    assert.ok(existsSync(backupPath));
+    services.configEditor = { entries: () => [entry] };
+    boot();
+    await pause(40);
+    await optionalDispose();
+    assert.equal(entry.options.config.requestImageMaxBytes, undefined);
+    assert.ok(!existsSync(backupPath));
+    console.log("  OK optional configEditor missing, throwing, arriving late and disappearing isolates roots while dicts apply and restore");
+    checks++;
+  } finally {
+    if (optionalDispose) await optionalDispose();
+    rmSync(optionalHome, { recursive: true, force: true });
+  }
   // IMG-10a: a backup that cannot be parsed is never silently overwritten. One
   // warning is reported, the bytes are moved aside as .corrupt-<timestamp>, and
   // the pass continues without restore records.
@@ -651,7 +834,7 @@ try {
       checks++;
     } finally { console.warn = warn; }
     await pause(20);
-    if (typeof dispose7 === "function") dispose7();
+    if (typeof dispose7 === "function") await dispose7();
   } finally {
     rmSync(home7, { recursive: true, force: true });
   }
@@ -716,7 +899,7 @@ try {
       console.warn = warn;
     }
     await pause(20);
-    if (typeof dispose8 === "function") dispose8();
+    if (typeof dispose8 === "function") await dispose8();
   } finally {
     rmSync(home8, { recursive: true, force: true });
   }
@@ -761,7 +944,7 @@ try {
         process.removeListener("unhandledRejection", onRejection);
       }
       await pause(20);
-      if (typeof dispose9 === "function") dispose9();
+      if (typeof dispose9 === "function") await dispose9();
     } finally {
       rmSync(home9, { recursive: true, force: true });
     }
@@ -770,4 +953,6 @@ try {
   rmSync(home, { recursive: true, force: true });
 }
 
+checks += await checkPiBackupRegressions({ install: installImageBudgetDefaults,
+  defaults: fileURLToPath(new URL("../lib/defaults.js", import.meta.url)) });
 console.log("image budget: " + checks + " checks passed");

@@ -135,18 +135,29 @@ try {
     const { ctx, loader } = await context(data);
     class Agents extends Service {
       constructor(ctx) { super(ctx, "agents"); }
-      create(options) { return options; }
+      create(options, marker) { assert.equal(this[Symbol.for("cordis.original")] ?? this, agents); assert.equal(marker, "extra"); return options; }
+      createFromData(options, marker) { assert.equal(this[Symbol.for("cordis.original")] ?? this, agents); assert.equal(marker, "extra"); return options; }
     }
     class Controller extends Service {
       constructor(ctx) { super(ctx, "sessionController"); }
-      async fork(request) {
+      async fork(request, marker) {
+        assert.equal(this[Symbol.for("cordis.original")] ?? this, controller);
+        assert.equal(marker, "extra");
         await Promise.resolve();
-        return this.ctx.agents.create({ meta: { isSeeded: true, ...request.meta } });
+        const meta = { isSeeded: request.seeded !== false, ...request.meta };
+        if (request.method === "createFromData") {
+          const data = { header: Object.freeze(meta), snapshotEvents() { return []; } };
+          const result = await this.ctx.agents.createFromData(data, marker);
+          assert.equal(result, data);
+          assert.equal(typeof result.snapshotEvents, "function");
+          return { meta: result.header };
+        }
+        return this.ctx.agents.create({ meta }, marker);
       }
     }
     const agents = new Agents(ctx);
     const controller = new Controller(ctx);
-    const originals = [agents.create, controller.fork];
+    const originals = [agents.create, agents.createFromData, controller.fork];
     let reconcileCalls = 0;
     const executing = new AsyncLocalStorage();
     let operations = Promise.resolve();
@@ -180,9 +191,16 @@ try {
     ]));
     await loader.await();
     await eventually(() => reconcileCalls >= 2, "HMR retry of already-written migration");
-    const forked = await Promise.all(["parent-one", "parent-two"].map((sessionId) => ctx.sessionController.fork({ sessionId })));
-    assert.deepEqual(forked.map((row) => row.meta.parentSession), ["parent-one", "parent-two"]);
-    assert.equal((await ctx.sessionController.fork({ sessionId: "parent-three", meta: { parentSession: "authored" } })).meta.parentSession, "authored");
+    for (const method of ["create", "createFromData"]) {
+      const forked = await Promise.all(["parent-one", "parent-two"].map((sessionId) => ctx.sessionController.fork({ sessionId, method }, "extra")));
+      assert.deepEqual(forked.map((row) => row.meta.parentSession), ["parent-one", "parent-two"]);
+      for (const parentSession of ["authored", null, ""]) {
+        assert.equal((await ctx.sessionController.fork({ sessionId: "parent-three", method, meta: { parentSession } }, "extra")).meta.parentSession, parentSession);
+      }
+      assert.equal((await ctx.sessionController.fork({ sessionId: "ordinary", method, seeded: false }, "extra")).meta.parentSession, undefined);
+      assert.equal((await ctx.agents[method]({ meta: { isSeeded: true } }, "extra")).meta.parentSession, undefined);
+      assert.equal((await ctx.sessionController.fork({ sessionId: "", method }, "extra")).meta.parentSession, undefined);
+    }
     let edits = 0;
     let conflicts = 0;
     let injectConflict = true;
@@ -251,14 +269,101 @@ try {
     const beforeDispose = edits;
     await entry.fiber.dispose();
     assert.equal(agents.create, originals[0]);
-    assert.equal(controller.fork, originals[1]);
+    assert.equal(agents.createFromData, originals[1]);
+    assert.equal(controller.fork, originals[2]);
     ctx.emit("llm/adapters-updated");
     await pause(25);
     assert.equal(edits, beforeDispose);
     assert.deepEqual(scenario.collisions, []);
     await ctx.fiber.dispose();
     console.log("  OK actual SettingsForms: late services, schema defaults, conflict retry, authored choices, live accessors, exact namespace, dispose");
-    console.log("  OK actual Cordis service proxies: fork lineage and method restoration");
+    console.log("  OK actual Cordis service proxies: create/createFromData lineage, concurrent parents, authored/non-seeded metadata, args/receiver and method restoration");
+  }
+
+  // Profile readiness means reconciliation applied, not just that the files were saved.
+  {
+    const { installProfileMerge } = await import("../lib/profile.js");
+    const outcomes = [
+      ["module-comparison", { warnings: [], pending: [], restartReason: "module-comparison" }],
+      ["package-moved", { warnings: [], pending: [], restartReason: "package-moved" }],
+      ["future-restart", { warnings: [], pending: [], restartReason: "future-restart" }],
+      ...["host-module", "unmanaged-plugin", "module-comparison"].map((reason) => ["pending-" + reason,
+        { warnings: [], pending: [{ url: "file:///isolated/changed.js", reason }] }]),
+      ["wrapper-failed", { warnings: ["bili-context-patch (cordis:wrapper): apply: injected failure"], pending: [] }],
+      ["wrapper-pending", { warnings: ["bili-context-patch (cordis:wrapper): pending (waiting for service: late)"], pending: [] }],
+      ["reconcile-threw", new Error("injected reconciliation failure")],
+      ...[undefined, null, ""].map((restartReason) => ["empty-restart-" + String(restartReason),
+        { warnings: [], pending: [], restartReason }, false]),
+    ];
+    for (const [label, initial, mustRetry = true] of outcomes) {
+      const data = profile("reconcile-" + label, ["billion-context", "bili-context-patch"],
+        "- id: model-request-accelerator\n  config: {timing: false}\n");
+      const { ctx } = await context(data);
+      let calls = 0;
+      let applied = false;
+      let restartCalls = 0;
+      let changedEvents = 0;
+      let saved;
+      let succeed = false;
+      const executing = new AsyncLocalStorage();
+      let operations = Promise.resolve();
+      const hmr = { executing, runExclusive(operation) {
+        assert.equal(executing.getStore(), undefined, "leave the manager's inherited transaction");
+        const task = operations.then(() => executing.run(true, operation));
+        operations = task.catch(() => {});
+        return task;
+      }, async reconcileProfile(requiredIds) {
+        assert.equal(executing.getStore(), true, "reconciliation keeps the HMR exclusive queue");
+        calls++;
+        const current = [readFileSync(join(data.dir, "package.json")), readFileSync(data.patchPath)];
+        assert.deepEqual(JSON.parse(current[0]).dsh.profile.bundles, ["bili-context-patch"]);
+        assert.equal(yaml.parse(current[1].toString("utf8")).find((row) => row.id === "bili-context-patch").config.timing, false);
+        if (saved) assert(current.every((text, index) => text.equals(saved[index])), "retry keeps saved profile bytes");
+        else saved = current;
+        if (mustRetry && !succeed) {
+          if (initial instanceof Error) throw initial;
+          return initial;
+        }
+        assert.deepEqual(requiredIds, ["bili-context-patch"], "wrapper activation is required, optional failures are not");
+        applied = true;
+        // These are legitimate pre-existing inactive entries, not migration failure.
+        return { ...!mustRetry ? initial : {}, warnings: ["optional (cordis:optional): apply: old failure",
+          "bili-context-patch-other (cordis:optional): pending (waiting for service: late)"], pending: [] };
+      } };
+      ctx.reflect.provide("hmr", hmr);
+      ctx.reflect.provide("app", { restart() { restartCalls++; throw new Error("migration must not restart the app"); } });
+      ctx.on("plugin-manager/changed", () => { changedEvents++; });
+      let readyValue;
+      const ready = executing.run(true, () => installProfileMerge(ctx, repo, { ready: Promise.resolve(true), isActive: () => true }));
+      void ready.then((value) => { readyValue = value; });
+      await eventually(() => calls > 0, "first reconciliation: " + label);
+      await pause(25);
+      if (mustRetry) {
+        assert.equal(readyValue, undefined, "do not resolve readiness for " + label);
+        assert.equal(applied, false);
+        assert.equal(changedEvents, 0, "do not announce unapplied migration: " + label);
+        // No plugin-manager event: the scheduled retry must keep needsReconcile,
+        // even though the second merge itself has no remaining disk changes.
+        succeed = true;
+        await eventually(() => readyValue === true, "scheduled reconciliation retry: " + label);
+        assert(calls >= 2);
+      } else {
+        assert.equal(readyValue, true, "empty restart reason and nonfatal warnings allow readiness");
+      }
+      assert.equal(applied, true);
+      assert.equal(changedEvents, 1);
+      assert.equal(restartCalls, 0);
+      for (const basename of ["package.json", "cordis.patch.yml"]) {
+        assert.equal(readdirSync(data.dir).filter((name) => name.startsWith(basename + ".bak-bili-context-patch-")).length, 1);
+      }
+      await ctx.fiber.dispose();
+      const stoppedAt = calls;
+      await pause(10);
+      assert.equal(calls, stoppedAt);
+      console.log("  OK profile reconciliation: " + label + (mustRetry
+        ? ", readiness deferred, saved profile retained, scheduled retry succeeds without app restart"
+        : ", empty restart reason and optional warnings do not block readiness"));
+    }
   }
 
   // Use the official lock/atomic writer, including a concurrent manifest writer.

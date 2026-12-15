@@ -316,7 +316,7 @@ export const DSH_COMPATIBILITY_NOTICE_MARKERS = [
   'id: "bili-dsh-compatibility-alert"',
   't("ctx_compatibility_ack")',
 ];
-const DSH_COMPATIBILITY_NOTICE_HELPERS = `const UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS = Object.freeze(["0.2.3-alpha.2", "0.2.3-alpha.4"]);
+const LEGACY_DSH_COMPATIBILITY_NOTICE_HELPERS = `const UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS = Object.freeze(["0.2.3-alpha.2", "0.2.3-alpha.4"]);
 const DSH_COMPATIBILITY_POLICY_ID = "billion-context-0.1.219-2026-12-12";
 function normalizeDshRuntimeVersion(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 128 && /^[0-9A-Za-z.+-]+$/.test(value) ? value : null;
@@ -335,6 +335,51 @@ function dismissDshCompatibility(version) {
   try { globalThis.localStorage?.setItem(dshCompatibilityDismissalKey(version), "1"); }
   catch {}
 }`;
+const DSH_COMPATIBILITY_NOTICE_HELPERS = LEGACY_DSH_COMPATIBILITY_NOTICE_HELPERS
+  .replace('UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS = Object.freeze(["0.2.3-alpha.2", "0.2.3-alpha.4"])', 'VERIFIED_DSH_RUNTIME_VERSIONS = Object.freeze(["0.2.3-alpha.2", "0.2.3-alpha.4", "0.3.0-rc.1"])')
+  .replace('"billion-context-0.1.219-2026-12-12"', '"bili-context-patch-verified-union-2026-12-15"')
+  .replaceAll("isUpstreamVerifiedDshRuntimeVersion", "isVerifiedDshRuntimeVersion")
+  .replaceAll("UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS", "VERIFIED_DSH_RUNTIME_VERSIONS");
+const DSH_COMPATIBILITY_LOCALE_MIGRATIONS = [
+  ["ctx_compatibility_detail", "建议使用 DSH 0.2.3-alpha.4。上游 billion-context@0.1.219 有 DSH 0.2.3-alpha.2 和 0.2.3-alpha.4 的运行验证记录；其他版本未实测，不代表不兼容。验证针对上游原版，不代表本定制构建获得官方验证。插件不会因 DSH 版本阻止安装。", "本插件已验证支持 DSH 0.2.3-alpha.2、0.2.3-alpha.4 和 0.3.0-rc.1。支持范围取上游公开验证版本与本定制版测试通过版本的并集，仅按精确版本匹配，不推导连续范围；其他版本尚未验证，不代表不兼容。插件不会因 DSH 版本阻止安装或使用。"],
+  ["ctx_compatibility_detail", "Recommended: DSH 0.2.3-alpha.4. Upstream billion-context@0.1.219 has runtime validation records for DSH 0.2.3-alpha.2 and 0.2.3-alpha.4. Other versions are untested, not necessarily incompatible. Those results cover the upstream plugin, not this customized build. Installation is not blocked by DSH version.", "This plugin has verified support for DSH 0.2.3-alpha.2, 0.2.3-alpha.4 and 0.3.0-rc.1. Supported versions are the union of publicly verified upstream versions and versions tested with this customized build, matched exactly without implying a continuous range. Other versions are unverified, not necessarily incompatible. Installation and use are not blocked by DSH version."],
+  ["ctx_compatibility_notice_unverified", "当前 DSH 版本 {version} 尚未列入上游已验证列表（0.2.3-alpha.2、0.2.3-alpha.4）。这表示尚无对应的上游验证记录，不代表一定不兼容；你可以继续使用。", "当前 DSH 版本 {version} 尚未列入本插件已验证支持范围（0.2.3-alpha.2、0.2.3-alpha.4、0.3.0-rc.1）。这不代表一定不兼容；你可以继续使用。"],
+  ["ctx_compatibility_notice_unknown", "暂时无法读取当前 DSH 版本，因此无法确认是否在上游已验证列表中。此提示不影响使用。", "暂时无法读取当前 DSH 版本，因此无法确认是否在本插件已验证支持范围内。此提示不影响使用。"],
+  ["ctx_compatibility_notice_unverified", "DSH {version} is not listed among the upstream-verified versions (0.2.3-alpha.2 and 0.2.3-alpha.4). This means there is no corresponding upstream validation record, not that it is necessarily incompatible. You can continue using the plugin.", "DSH {version} is not listed among this plugin's verified supported versions (0.2.3-alpha.2, 0.2.3-alpha.4 and 0.3.0-rc.1). This does not mean it is necessarily incompatible. You can continue using the plugin."],
+  ["ctx_compatibility_notice_unknown", "The current DSH version could not be read, so it cannot be checked against the upstream-verified list. This notice does not block use.", "The current DSH version could not be read, so it cannot be checked against this plugin's verified supported versions. This notice does not block use."],
+];
+const compatibilityLocale = (key, english = false) => DSH_COMPATIBILITY_LOCALE_MIGRATIONS
+  .filter(([name]) => name === key)[english ? 1 : 0][2];
+const migrateDshCompatibilityPolicy = source => {
+  for (const [current, legacy] of [
+    ["const VERIFIED_DSH_RUNTIME_VERSIONS =", "const UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS ="],
+    ["const DSH_COMPATIBILITY_POLICY_ID =", ""],
+    ["function isVerifiedDshRuntimeVersion(", "function isUpstreamVerifiedDshRuntimeVersion("],
+  ]) {
+    if (count(source, current) + (legacy ? count(source, legacy) : 0) !== 1) {
+      throw new Error("DSH compatibility notice: incomplete or duplicate policy declarations");
+    }
+  }
+  const anchors = [
+    [LEGACY_DSH_COMPATIBILITY_NOTICE_HELPERS, DSH_COMPATIBILITY_NOTICE_HELPERS],
+    ["!isUpstreamVerifiedDshRuntimeVersion(compatibilityVersion)", "!isVerifiedDshRuntimeVersion(compatibilityVersion)"],
+    ...DSH_COMPATIBILITY_LOCALE_MIGRATIONS.map(([key, before, after]) => [
+      JSON.stringify(key) + ": " + JSON.stringify(before) + ",",
+      JSON.stringify(key) + ": " + JSON.stringify(after) + ",",
+    ]),
+  ];
+  const states = anchors.map(([before, after]) => {
+    const oldHits = count(source, before), newHits = count(source, after);
+    if (oldHits === 1 && newHits === 0) return "old";
+    if (oldHits === 0 && newHits === 1) return "new";
+    throw new Error("DSH compatibility notice: incomplete or duplicate policy anchors");
+  });
+  if (!states.every(state => state === states[0])) throw new Error("DSH compatibility notice: partial policy migration");
+  if (states[0] === "new") return { text: source, changed: false };
+  let text = source;
+  for (const [before, after] of anchors) text = text.replace(before, after);
+  return { text, changed: true };
+};
 const DSH_COMPATIBILITY_NOTICE_EFFECT = `
     const [compatibilityVersion, setCompatibilityVersion] = (0, import_react.useState)(void 0);
     const [compatibilityNoticeDismissed, setCompatibilityNoticeDismissed] = (0, import_react.useState)(false);
@@ -370,7 +415,7 @@ const OVERLAY_INJECT = [
 const patchDshCompatibilityNotice = source => {
   const markerCounts = DSH_COMPATIBILITY_NOTICE_MARKERS.map(marker => source.split(marker).length - 1);
   const expectedMarkerCounts = [1, 1, 2, 1, 1, 1];
-  if (markerCounts.every((count, index) => count === expectedMarkerCounts[index])) return { text: source, changed: false };
+  if (markerCounts.every((count, index) => count === expectedMarkerCounts[index])) return migrateDshCompatibilityPolicy(source);
   if (markerCounts.some(count => count > 0)) throw new Error("DSH compatibility notice: incomplete or duplicate patch markers");
 
   let text = source;
@@ -378,12 +423,12 @@ const patchDshCompatibilityNotice = source => {
   text = text.replace(/^(\s*)"ctx_compatibility_source": ([^\n]+)$/gm, (line, indent) => {
     localeHits += 1;
     const entries = localeHits === 1 ? [
-      ["ctx_compatibility_notice_unverified", "当前 DSH 版本 {version} 尚未列入上游已验证列表（0.2.3-alpha.2、0.2.3-alpha.4）。这表示尚无对应的上游验证记录，不代表一定不兼容；你可以继续使用。"],
-      ["ctx_compatibility_notice_unknown", "暂时无法读取当前 DSH 版本，因此无法确认是否在上游已验证列表中。此提示不影响使用。"],
+      ["ctx_compatibility_notice_unverified", compatibilityLocale("ctx_compatibility_notice_unverified")],
+      ["ctx_compatibility_notice_unknown", compatibilityLocale("ctx_compatibility_notice_unknown")],
       ["ctx_compatibility_ack", "我知道了"],
     ] : [
-      ["ctx_compatibility_notice_unverified", "DSH {version} is not listed among the upstream-verified versions (0.2.3-alpha.2 and 0.2.3-alpha.4). This means there is no corresponding upstream validation record, not that it is necessarily incompatible. You can continue using the plugin."],
-      ["ctx_compatibility_notice_unknown", "The current DSH version could not be read, so it cannot be checked against the upstream-verified list. This notice does not block use."],
+      ["ctx_compatibility_notice_unverified", compatibilityLocale("ctx_compatibility_notice_unverified", true)],
+      ["ctx_compatibility_notice_unknown", compatibilityLocale("ctx_compatibility_notice_unknown", true)],
       ["ctx_compatibility_ack", "I understand"],
     ];
     return line + "\n" + entries.map(([key, value]) => indent + JSON.stringify(key) + ": " + JSON.stringify(value) + ",").join("\n");
@@ -400,7 +445,7 @@ const patchDshCompatibilityNotice = source => {
 
   const alertAnchor = '      (0, import_react.createElement)("div", { id: "bili-dsh-compatibility-note", role: "note"';
   if (text.split(alertAnchor).length - 1 !== 1) throw new Error("DSH compatibility notice: context alert insertion anchor changed");
-  const alert = `      compatibilityVersion !== void 0 && !isUpstreamVerifiedDshRuntimeVersion(compatibilityVersion) && !compatibilityNoticeDismissed ? (0, import_react.createElement)("div", { id: "bili-dsh-compatibility-alert", role: "status", "aria-live": "polite", style: { display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexShrink: 0, margin: "0 12px 8px", padding: "10px 12px", border: "1px solid rgba(190,139,40,0.62)", borderRadius: 8, background: "rgba(190,139,40,0.12)", fontSize: 13, lineHeight: 1.55 } }, (0, import_react.createElement)("span", { style: { flex: 1, minWidth: 0 } }, compatibilityVersion === null ? t("ctx_compatibility_notice_unknown") : t("ctx_compatibility_notice_unverified").replace("{version}", compatibilityVersion)), (0, import_react.createElement)("button", { type: "button", onClick: () => { dismissDshCompatibility(compatibilityVersion); setCompatibilityNoticeDismissed(true); }, style: { cursor: "pointer", flexShrink: 0, borderRadius: 6, border: "1px solid rgba(127,127,127,0.4)", background: "transparent", color: "inherit", fontFamily: "inherit", fontSize: 12, padding: "4px 10px" } }, t("ctx_compatibility_ack"))) : null,\n`;
+  const alert = `      compatibilityVersion !== void 0 && !isVerifiedDshRuntimeVersion(compatibilityVersion) && !compatibilityNoticeDismissed ? (0, import_react.createElement)("div", { id: "bili-dsh-compatibility-alert", role: "status", "aria-live": "polite", style: { display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexShrink: 0, margin: "0 12px 8px", padding: "10px 12px", border: "1px solid rgba(190,139,40,0.62)", borderRadius: 8, background: "rgba(190,139,40,0.12)", fontSize: 13, lineHeight: 1.55 } }, (0, import_react.createElement)("span", { style: { flex: 1, minWidth: 0 } }, compatibilityVersion === null ? t("ctx_compatibility_notice_unknown") : t("ctx_compatibility_notice_unverified").replace("{version}", compatibilityVersion)), (0, import_react.createElement)("button", { type: "button", onClick: () => { dismissDshCompatibility(compatibilityVersion); setCompatibilityNoticeDismissed(true); }, style: { cursor: "pointer", flexShrink: 0, borderRadius: 6, border: "1px solid rgba(127,127,127,0.4)", background: "transparent", color: "inherit", fontFamily: "inherit", fontSize: 12, padding: "4px 10px" } }, t("ctx_compatibility_ack"))) : null,\n`;
   text = text.replace(alertAnchor, alert + alertAnchor);
 
   const finalMarkerCounts = DSH_COMPATIBILITY_NOTICE_MARKERS.map(marker => text.split(marker).length - 1);
@@ -408,6 +453,30 @@ const patchDshCompatibilityNotice = source => {
     throw new Error("DSH compatibility notice: patch incomplete or duplicated");
   }
   return { text, changed: true };
+};
+
+const patchContextSessionOwnership = (text, steps) => {
+  const parser = uniqueBlockSpan(text, "context session ownership parser", "function parseCtxStatus(raw) {");
+  const panel = uniqueBlockSpan(text, "context session ownership panel", "const contextPanel = () => (props) => {");
+  const anchors = [
+    [parser, "    viaFallback: o.viaFallback === true,", "    viaFallback: o.fallback === true || o.viaFallback === true,"],
+    [panel, "    const sessionOurs = hostSessionId === void 0 || status === void 0 || status.viaFallback !== true || status.conversationId === hostSessionId;", "    const sessionOurs = hostSessionId === void 0 || status?.ok === true && status.viaFallback !== true && status.conversationId === hostSessionId;"],
+    [panel, '    const framed = origin !== void 0 && liveEmbed === "ok" && sessionId !== null && sessionOurs;', '    const framed = origin !== void 0 && liveEmbed === "ok" && sessionId !== null && status?.ok === true && status.sessionId === sessionId && sessionOurs;'],
+  ];
+  const states = anchors.map(([span, before, after]) => {
+    const oldHits = count(text, before), newHits = count(text, after);
+    if (oldHits === 1 && newHits === 0 && count(span.block, before) === 1) return "old";
+    if (oldHits === 0 && newHits === 1 && count(span.block, after) === 1) return "new";
+    throw new Error("context session ownership: missing, duplicated or changed anchor");
+  });
+  if (!states.every(state => state === states[0])) throw new Error("context session ownership: partial patch detected");
+  if (states[0] === "new") {
+    steps.push("context session ownership: already applied");
+    return text;
+  }
+  for (const [, before, after] of anchors) text = text.replace(before, after);
+  steps.push("context session ownership: normalize fallback fields and require the current conversation");
+  return text;
 };
 
 export const patchBiliClientBundle = (source) => {
@@ -440,11 +509,11 @@ export const patchBiliClientBundle = (source) => {
       const zh = compatibilityLocaleHits === 1;
       const entries = zh ? [
         ["ctx_compatibility", "兼容性说明"],
-        ["ctx_compatibility_detail", "建议使用 DSH 0.2.3-alpha.4。上游 billion-context@0.1.219 有 DSH 0.2.3-alpha.2 和 0.2.3-alpha.4 的运行验证记录；其他版本未实测，不代表不兼容。验证针对上游原版，不代表本定制构建获得官方验证。插件不会因 DSH 版本阻止安装。"],
+        ["ctx_compatibility_detail", compatibilityLocale("ctx_compatibility_detail")],
         ["ctx_compatibility_source", "查看上游验证记录"],
       ] : [
         ["ctx_compatibility", "Compatibility"],
-        ["ctx_compatibility_detail", "Recommended: DSH 0.2.3-alpha.4. Upstream billion-context@0.1.219 has runtime validation records for DSH 0.2.3-alpha.2 and 0.2.3-alpha.4. Other versions are untested, not necessarily incompatible. Those results cover the upstream plugin, not this customized build. Installation is not blocked by DSH version."],
+        ["ctx_compatibility_detail", compatibilityLocale("ctx_compatibility_detail", true)],
         ["ctx_compatibility_source", "View upstream results"],
       ];
       return line + "\n" + entries.map(([key, value]) => indent + JSON.stringify(key) + ": " + JSON.stringify(value) + ",").join("\n");
@@ -503,7 +572,17 @@ export const patchBiliClientBundle = (source) => {
     steps.push("native context: already applied");
   }
 
+  text = patchContextSessionOwnership(text, steps);
   text = patchSettingsWebview(text, steps);
+
+  const bundleSlot = 'ctx.slots.register({ name: "plugins.bundle.config", key: "billion-context", locale: NS }, panel(false))';
+  const wrapperSlot = bundleSlot.replace('key: "billion-context"', 'key: "bili-context-patch"');
+  if (count(text, bundleSlot) === 1 && count(text, wrapperSlot) === 0) {
+    text = text.replace(bundleSlot, wrapperSlot);
+    steps.push("bundle config: address the installed wrapper package");
+  } else if (count(text, bundleSlot) !== 0 || count(text, wrapperSlot) !== 1) {
+    throw new Error("bundle config: missing, duplicated or changed registration anchor");
+  }
 
   if (BANNER_MARKERS.every((marker) => !text.includes(marker))) {
     steps.push("upstream banner: already removed");

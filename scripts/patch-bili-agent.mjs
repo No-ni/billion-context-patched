@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url";
 import { uniqueBlockSpan } from "./patch-bili-client.mjs";
 import { patchForkWire } from "./patch-fork-wire.mjs";
 import { patchBiliCompactionGate } from "./patch-bili-compaction-gate.mjs";
+import { patchDshCompatibilityRuntime, patchDshVersionLauncher } from "./patch-dsh-runtime.mjs";
+export { DSH_COMPATIBILITY_RUNTIME_MARKERS, patchDshCompatibilityRuntime } from "./patch-dsh-runtime.mjs";
 
 export const NATIVE_WS_HEADERS_MARKERS = [
   "// <bili-native-ws-headers begin>",
@@ -45,76 +47,6 @@ const configReaderAlias = (source) => {
   if (!call) throw new Error("native config reader: loadConfigFile no longer reads its file through readFileSync(path,\"utf8\") — re-derive the patch");
   return call[0].slice(0, call[0].indexOf("("));
 };
-export const DSH_COMPATIBILITY_RUNTIME_MARKERS = [
-  "// <bili-dsh-compat-runtime begin>",
-  "// <bili-dsh-compat-runtime end>",
-  'req.url.split("?")[0]==="/__bili/plugin/compatibility"',
-];
-const DSH_COMPATIBILITY_RUNTIME_BLOCK = `// <bili-dsh-compat-runtime begin>
-const __biliDshVersionFs = require("node:fs");
-const __biliDshVersionPath = require("node:path");
-const __biliDshVersionUrl = require("node:url");
-function __biliFindDshRuntimeVersion(startDir) {
-  let dir = startDir;
-  for (let hop = 0; hop < 8; hop += 1) {
-    try {
-      const doc = JSON.parse(__biliDshVersionFs.readFileSync(__biliDshVersionPath.join(dir, "node_modules", "@deepseek-ai", "dsh", "package.json"), "utf8"));
-      if (typeof doc.version === "string" && doc.version.length > 0 && doc.version.length <= 128) return doc.version;
-    } catch {}
-    const up = __biliDshVersionPath.dirname(dir);
-    if (up === dir) break;
-    dir = up;
-  }
-  return null;
-}
-let __biliDshVersionResolved = false;
-let __biliDshVersionValue = null;
-function __biliGetDshRuntimeVersion() {
-  if (__biliDshVersionResolved) return __biliDshVersionValue;
-  __biliDshVersionResolved = true;
-  try {
-    __biliDshVersionValue = __biliFindDshRuntimeVersion(__biliDshVersionPath.dirname(__biliDshVersionUrl.fileURLToPath(import.meta.url)));
-  } catch {}
-  return __biliDshVersionValue;
-}
-function __biliSendDshCompatibility(res, origin) {
-  const headers = { "content-type": "application/json" };
-  if (typeof origin === "string" && origin.length > 0) {
-    headers["access-control-allow-origin"] = origin;
-    headers.vary = "Origin";
-  }
-  res.writeHead(200, headers);
-  res.end(JSON.stringify({ dshRuntimeVersion: __biliGetDshRuntimeVersion() }));
-}
-// <bili-dsh-compat-runtime end>`;
-const DSH_COMPATIBILITY_ROUTE = 'if(req.method==="GET"&&typeof req.url==="string"&&req.url.split("?")[0]==="/__bili/plugin/compatibility"){__biliSendDshCompatibility(res,req.headers.origin);return}';
-
-export const patchDshCompatibilityRuntime = source => {
-  const markerCounts = DSH_COMPATIBILITY_RUNTIME_MARKERS.map(marker => source.split(marker).length - 1);
-  const helperPresent = markerCounts[0] === 1 && markerCounts[1] === 1;
-  const routePresent = markerCounts[2] === 1;
-  const anyMarkerPresent = markerCounts.some(count => count > 0);
-  if (anyMarkerPresent && (!markerCounts.every(count => count === 1) || helperPresent !== routePresent)) {
-    throw new Error("DSH compatibility endpoint: partial or duplicate patch markers");
-  }
-  if (helperPresent) {
-    const from = source.indexOf(DSH_COMPATIBILITY_RUNTIME_MARKERS[0]);
-    const to = source.indexOf(DSH_COMPATIBILITY_RUNTIME_MARKERS[1]) + DSH_COMPATIBILITY_RUNTIME_MARKERS[1].length;
-    if (source.slice(from, to) !== DSH_COMPATIBILITY_RUNTIME_BLOCK || !source.includes(DSH_COMPATIBILITY_ROUTE)) {
-      throw new Error("DSH compatibility endpoint: changed runtime detector or route");
-    }
-    return { text: source, changed: false };
-  }
-  const requireAnchor = "const require = __biliCreateRequire(import.meta.url);";
-  const statusRouteAnchor = 'if(req.method==="GET"&&req.url?.startsWith("/__bili/plugin/status")){';
-  if (source.split(requireAnchor).length - 1 !== 1 || source.split(statusRouteAnchor).length - 1 !== 1) {
-    throw new Error("DSH compatibility endpoint: upstream shared router layout changed");
-  }
-  let text = source.replace(requireAnchor, requireAnchor + "\n" + DSH_COMPATIBILITY_RUNTIME_BLOCK);
-  text = text.replace(statusRouteAnchor, DSH_COMPATIBILITY_ROUTE + statusRouteAnchor);
-  return { text, changed: true };
-};
-
 const configReaderFor = alias => `export { configFile as biliConfigPath };
 export function readBiliConfig(path) {
   try { return parseBiliConfig(${alias}(path,"utf8").replace(/^\\uFEFF/,"")); }
@@ -205,6 +137,11 @@ export function patchBiliSplitDist(distDir) {
     const from = ws.indexOf(begin), to = ws.indexOf(end) + end.length;
     if (ws.slice(from, to) !== block) throw new Error("native WS headers: shared patch differs");
   } else throw new Error("native WS headers: incomplete shared patch markers");
+
+  const launcherFiles = files.filter(file => read(file).includes("async function ensureProxyRunning("));
+  if (launcherFiles.length !== 1) throw new Error("DSH version launcher: expected one shared launcher owner");
+  const launcher = patchDshVersionLauncher(read(launcherFiles[0]));
+  if (launcher.changed) writeFileSync(launcherFiles[0], launcher.text);
 
   const compatibilityFiles = files.filter(file => read(file).includes("async function handlePluginStatus("));
   if (compatibilityFiles.length !== 1) throw new Error("DSH compatibility endpoint: expected one shared status router owner");

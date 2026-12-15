@@ -21,6 +21,8 @@ import { runInNewContext } from "node:vm";
 import { BANNER_MARKERS, DSH_COMPATIBILITY_NOTICE_MARKERS, patchBiliClientBundle, uniqueBlockSpan } from "./patch-bili-client.mjs";
 import { DSH_COMPATIBILITY_RUNTIME_MARKERS, NATIVE_WS_HEADERS_MARKERS, patchBiliAgentBundle, patchDshCompatibilityRuntime } from "./patch-bili-agent.mjs";
 import { readBiliBuild } from "./read-bili-build.mjs";
+import { assertDshRuntimeVersion } from "./check-dsh-runtime.mjs";
+import { checkContextSessionOwnership } from "./fixtures/context-session-ownership.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -591,38 +593,53 @@ export const assertDistUpstreamUx = (distPath) => {
   assertResponsesWsSink(text, sinkSource);
 };
 
-export const assertClientUpstreamUx = async (clientPath) => {
+export const assertClientUpstreamUx = async (clientPath, distPath = join(here, "vendor", "billion-context", "dist", "index.js")) => {
   const text = readFileSync(clientPath, "utf8");
   expectAbsent(text, BANNER_MARKERS, "client bundle");
   expectPresent(text, ["连接 bili 失败", "renderContextView", "ContextWebview", "contextViewPresent", '"conversation.view"'], "client bundle");
   expectPresent(text, [
     '"ctx_compatibility": "兼容性说明"', '"ctx_compatibility": "Compatibility"',
-    "建议使用 DSH 0.2.3-alpha.4", "Recommended: DSH 0.2.3-alpha.4",
-    "DSH 0.2.3-alpha.2 和 0.2.3-alpha.4", "not necessarily incompatible",
-    "不代表本定制构建获得官方验证", "not this customized build",
-    "插件不会因 DSH 版本阻止安装", "Installation is not blocked by DSH version",
+    "本插件已验证支持 DSH 0.2.3-alpha.2、0.2.3-alpha.4 和 0.3.0-rc.1", "This plugin has verified support for DSH",
+    "本插件已验证支持范围", "this plugin's verified supported versions", "not necessarily incompatible",
+    "支持范围取上游公开验证版本与本定制版测试通过版本的并集", "union of publicly verified upstream versions",
+    "插件不会因 DSH 版本阻止安装或使用", "Installation and use are not blocked by DSH version",
     "https://www.dsh.so/zh/artifact/billion-context",
     ...DSH_COMPATIBILITY_NOTICE_MARKERS,
     "0.2.3-alpha.2", "0.2.3-alpha.4", "当前 DSH 版本 {version}", "DSH {version}",
     "此提示不影响使用", "This notice does not block use", "我知道了", "I understand",
   ], "client compatibility disclosure");
-  const compatibilityFunctions = ["normalizeDshRuntimeVersion", "isUpstreamVerifiedDshRuntimeVersion", "dshCompatibilityDismissalKey",
-    "wasDshCompatibilityDismissed", "dismissDshCompatibility"].map(name => functionSource(text, name)).join("\n") +
-    "\n[normalizeDshRuntimeVersion,isUpstreamVerifiedDshRuntimeVersion,dshCompatibilityDismissalKey,wasDshCompatibilityDismissed,dismissDshCompatibility];";
+  expectAbsent(text, ["UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS", "isUpstreamVerifiedDshRuntimeVersion",
+    "尚未列入上游已验证列表", "upstream-verified list", "其他版本未实测", "Other versions are untested"], "client compatibility policy");
+  const compatibilityNames = ["normalizeDshRuntimeVersion", "isVerifiedDshRuntimeVersion", "dshCompatibilityDismissalKey",
+    "wasDshCompatibilityDismissed", "dismissDshCompatibility"];
+  const compatibilityDeclarations = ["VERIFIED_DSH_RUNTIME_VERSIONS", "DSH_COMPATIBILITY_POLICY_ID"].map(name => {
+    const declarations = text.match(new RegExp("const " + name + " = [^\\n]+;", "g"));
+    assert.equal(declarations?.length, 1, "the generated client must carry one " + name);
+    return declarations[0];
+  }).join("\n");
+  const compatibilityFunctions = compatibilityDeclarations + "\n" +
+    compatibilityNames.map(name => functionSource(text, name)).join("\n") +
+    "\n[" + compatibilityNames.join(",") + "];";
   const compatibilityStorage = new Map();
-  const compatibilityApi = runInNewContext(compatibilityFunctions, {
-    UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS: Object.freeze(["0.2.3-alpha.2", "0.2.3-alpha.4"]),
-    DSH_COMPATIBILITY_POLICY_ID: "billion-context-0.1.219-2026-12-12",
+  const compatibilityEnvironment = {
     localStorage: { getItem: key => compatibilityStorage.get(key) ?? null, setItem: (key, value) => compatibilityStorage.set(key, value) },
-  });
-  const [normalizeVersion, isUpstreamVerified, dismissalKey, wasDismissed, dismiss] = compatibilityApi;
+  };
+  const compatibilityApi = runInNewContext(compatibilityFunctions, compatibilityEnvironment);
+  const [normalizeVersion, isVerified, dismissalKey, wasDismissed, dismiss] = compatibilityApi;
   assert.equal(normalizeVersion("0.2.3-alpha.4"), "0.2.3-alpha.4");
   assert.equal(normalizeVersion("0.2.3-alpha.4\n"), null, "version values must not accept unexpected characters");
   assert.equal(normalizeVersion(null), null, "a missing host version must stay unknown");
-  assert.equal(isUpstreamVerified("0.2.3-alpha.2"), true);
-  assert.equal(isUpstreamVerified("0.2.3-alpha.4"), true);
-  assert.equal(isUpstreamVerified("0.2.3-alpha.3"), false, "discrete official test records must not become a range");
-  assert.equal(isUpstreamVerified("0.2.3-alpha.4+local"), false, "only exact official versions are suppressions");
+  assert.equal(isVerified("0.2.3-alpha.2"), true);
+  assert.equal(isVerified("0.2.3-alpha.4"), true);
+  assert.equal(isVerified("0.3.0-rc.1"), true, "local host validation must join the upstream verified versions");
+  for (const version of ["0.2.3-alpha.3", "0.2.3-alpha.5", "0.2.3-alpha.4+local", "0.3.0-rc.2", "0.3.0", "0.3.0-rc.1+local", null, undefined]) {
+    assert.equal(isVerified(version), false, "verified support must match exact versions, not ranges or inferred releases");
+  }
+  assert.match(dismissalKey("0.3.0-rc.2"), /bili-context-patch-verified-union-2026-12-15/);
+  compatibilityStorage.set("bili-context-patch:dsh-compatibility:billion-context-0.1.219-2026-12-12:0.3.0-rc.2", "1");
+  assert.equal(wasDismissed("0.3.0-rc.2"), false, "a changed support policy must not inherit old acknowledgements");
+  const nextPolicyApi = runInNewContext(compatibilityFunctions.replace('"bili-context-patch-verified-union-2026-12-15"', '"next-policy"'), { ...compatibilityEnvironment });
+  assert.notEqual(nextPolicyApi[2]("0.3.0-rc.2"), dismissalKey("0.3.0-rc.2"), "acknowledgements must be scoped to the support policy");
   assert.notEqual(dismissalKey("0.2.3-alpha.3"), dismissalKey("0.2.3-alpha.5"), "dismissal is scoped to the exact DSH version");
   assert.match(dismissalKey(null), /unknown$/);
   assert.equal(wasDismissed("0.2.3-alpha.3"), false);
@@ -636,6 +653,25 @@ export const assertClientUpstreamUx = async (clientPath) => {
   assert.match(compatibilityPanel, /\[origin, reloadTick\]/, "refreshing the context page must recheck the host version");
   assert.match(compatibilityPanel, /role: "status"/, "the warning must not be a blocking modal");
   assert.match(compatibilityPanel, /setCompatibilityNoticeDismissed\(true\)/, "the user must be able to dismiss the notice");
+  const alertStart = compatibilityPanel.indexOf("compatibilityVersion !== void 0 &&");
+  const alertEnd = compatibilityPanel.indexOf('\n      (0, import_react.createElement)("div", { id: "bili-dsh-compatibility-note"', alertStart);
+  assert.ok(alertStart >= 0 && alertEnd > alertStart, "the real compatibility alert expression must be present");
+  const alertExpression = compatibilityPanel.slice(alertStart, alertEnd).trim().replace(/,$/, "");
+  const renderCompatibilityAlert = (version, dismissed = false) => runInNewContext(
+    compatibilityDeclarations + "\n" + functionSource(text, "isVerifiedDshRuntimeVersion") + "\n(" + alertExpression + ");", {
+      compatibilityVersion: version, compatibilityNoticeDismissed: dismissed,
+      import_react: { createElement: (type, props, ...children) => ({ type, props, children }) },
+      t: key => key + " {version}",
+    });
+  for (const version of ["0.2.3-alpha.2", "0.2.3-alpha.4", "0.3.0-rc.1", undefined]) {
+    assert.equal(renderCompatibilityAlert(version), null, "verified versions must not render a compatibility alert");
+  }
+  for (const version of ["0.2.3-alpha.3", "0.3.0-rc.2", "0.3.0", null]) {
+    const alert = renderCompatibilityAlert(version);
+    assert.equal(alert.props.id, "bili-dsh-compatibility-alert");
+    assert.match(alert.children[0].children[0], version === null ? /notice_unknown/ : /notice_unverified/);
+    assert.equal(renderCompatibilityAlert(version, true), null, "acknowledgement must hide the nonblocking notice");
+  }
   assert.equal(text.includes("} else if (framed) {"), true, "the original session detail route must remain available");
   const contextStart = text.indexOf("const contextPanel = () => (props) => {");
   const contextEnd = text.indexOf("const panel =", contextStart);
@@ -649,7 +685,8 @@ export const assertClientUpstreamUx = async (clientPath) => {
   assert.match(contextPanel, /target: "_blank", rel: "noopener noreferrer"/, "the upstream evidence link must open safely outside the client view");
   assert.match(contextPanel, /height: "var\(--dsh-conversation-viewport-height, calc\(100vh - 144px\)\)"/, "the context view must use the host's measured conversation viewport, not an auto-height intrinsic guest");
   assert.match(contextPanel, /framed \? \{ display: "flex", flex: 1, width: "100%", minWidth: 0, minHeight: 0, overflow: "hidden" \}/, "the detailed-page slot must fill the available conversation width");
-  assert.match(contextPanel, /status\.viaFallback !== true \|\| status\.conversationId === hostSessionId/, "a fallback session must never display another conversation");
+  assert.match(contextPanel, /status\?\.ok === true && status\.viaFallback !== true && status\.conversationId === hostSessionId/, "a known host session must require matching conversation identity");
+  await checkContextSessionOwnership(text, readBiliBuild(distPath));
   assert.match(contextPanel, /clearInterval\(timer\)/, "native status polling must be cleaned up when the tab unmounts");
   assert.match(contextPanel, /cancelled = true/, "late status responses must be ignored after unmount");
   assert.ok(contextPanel.indexOf('status.phase === "pre-first-request"') < contextPanel.indexOf('middle = hintP("ctx_stale")'), "first-request waiting must precede legacy-proxy fallback");
@@ -956,6 +993,41 @@ export const assertClientUpstreamUx = async (clientPath) => {
   const clippedGuest = text.replace('Object.assign(element.style, { display: "flex"', 'Object.assign(element.style, { display: "block"');
   assert.throws(() => patchBiliClientBundle(clippedGuest), /partial patch detected/, "do not classify a clipped guest as already patched");
   assert.equal(patchBiliClientBundle(text).text, text, "published client is not the fully patched, idempotent result");
+  const legacyCompatibilityLocales = [
+    ["ctx_compatibility_detail", "建议使用 DSH 0.2.3-alpha.4。上游 billion-context@0.1.219 有 DSH 0.2.3-alpha.2 和 0.2.3-alpha.4 的运行验证记录；其他版本未实测，不代表不兼容。验证针对上游原版，不代表本定制构建获得官方验证。插件不会因 DSH 版本阻止安装。"],
+    ["ctx_compatibility_detail", "Recommended: DSH 0.2.3-alpha.4. Upstream billion-context@0.1.219 has runtime validation records for DSH 0.2.3-alpha.2 and 0.2.3-alpha.4. Other versions are untested, not necessarily incompatible. Those results cover the upstream plugin, not this customized build. Installation is not blocked by DSH version."],
+    ["ctx_compatibility_notice_unverified", "当前 DSH 版本 {version} 尚未列入上游已验证列表（0.2.3-alpha.2、0.2.3-alpha.4）。这表示尚无对应的上游验证记录，不代表一定不兼容；你可以继续使用。"],
+    ["ctx_compatibility_notice_unknown", "暂时无法读取当前 DSH 版本，因此无法确认是否在上游已验证列表中。此提示不影响使用。"],
+    ["ctx_compatibility_notice_unverified", "DSH {version} is not listed among the upstream-verified versions (0.2.3-alpha.2 and 0.2.3-alpha.4). This means there is no corresponding upstream validation record, not that it is necessarily incompatible. You can continue using the plugin."],
+    ["ctx_compatibility_notice_unknown", "The current DSH version could not be read, so it cannot be checked against the upstream-verified list. This notice does not block use."],
+  ];
+  const legacyLocaleIndices = new Map();
+  const compatibilityMigrations = legacyCompatibilityLocales.map(([key, value]) => {
+    const matches = [...text.matchAll(new RegExp(JSON.stringify(key) + ': ("(?:\\\\.|[^"\\\\])*")', "g"))];
+    assert.equal(matches.length, 2, "compatibility locales must contain exactly two translations");
+    const index = legacyLocaleIndices.get(key) ?? 0;
+    legacyLocaleIndices.set(key, index + 1);
+    return [matches[index][0], JSON.stringify(key) + ": " + JSON.stringify(value)];
+  });
+  compatibilityMigrations.push(
+    ['const VERIFIED_DSH_RUNTIME_VERSIONS = Object.freeze(["0.2.3-alpha.2", "0.2.3-alpha.4", "0.3.0-rc.1"]);', 'const UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS = Object.freeze(["0.2.3-alpha.2", "0.2.3-alpha.4"]);'],
+    ['"bili-context-patch-verified-union-2026-12-15"', '"billion-context-0.1.219-2026-12-12"'],
+    ["function isVerifiedDshRuntimeVersion(version)", "function isUpstreamVerifiedDshRuntimeVersion(version)"],
+    ["VERIFIED_DSH_RUNTIME_VERSIONS.includes(version)", "UPSTREAM_VERIFIED_DSH_RUNTIME_VERSIONS.includes(version)"],
+    ["!isVerifiedDshRuntimeVersion(compatibilityVersion)", "!isUpstreamVerifiedDshRuntimeVersion(compatibilityVersion)"],
+  );
+  let legacyCompatibilityClient = text;
+  for (const [current, legacy] of compatibilityMigrations) {
+    assert.equal(legacyCompatibilityClient.split(current).length - 1, 1, "the legacy policy fixture must reverse each exact current anchor");
+    legacyCompatibilityClient = legacyCompatibilityClient.replace(current, legacy);
+    const partialPolicy = text.replace(current, legacy);
+    assert.throws(() => patchBiliClientBundle(partialPolicy), /DSH compatibility notice/, "partial policy migration must fail closed");
+    assert.throws(() => patchBiliClientBundle(text.replace(current, current.slice(0, -1) + " " + current.at(-1))), /DSH compatibility notice/,
+      "changed policy anchors must not count as already patched");
+  }
+  assert.equal(patchBiliClientBundle(legacyCompatibilityClient).text, text, "the previous upstream-only policy must migrate byte-for-byte");
+  assert.throws(() => patchBiliClientBundle(text + "\n" + compatibilityDeclarations), /DSH compatibility notice/,
+    "duplicate policy declarations must fail closed");
   // Derive the negative cases from the candidate, including a lone poll route
   // that the former two-marker 'already removed' test silently accepted.
   for (const marker of BANNER_MARKERS) {
@@ -1011,30 +1083,8 @@ export const assertAgentUpstreamUx = (agentPath) => {
     assert.throws(() => patchDshCompatibilityRuntime(compatibilitySource.replace(DSH_COMPATIBILITY_RUNTIME_MARKERS[1], "// incomplete runtime helper")),
       /partial or duplicate patch markers/);
 
-    const finder = runInNewContext(functionSource(compatibilitySource, "__biliFindDshRuntimeVersion") + "\n__biliFindDshRuntimeVersion;", {
-      __biliDshVersionFs: { readFileSync }, __biliDshVersionPath: path,
-    });
-    const fixtureRoot = mkdtempSync(join(tmpdir(), "bili-dsh-runtime-version-"));
-    try {
-      const packageFile = join(fixtureRoot, "node_modules", "@deepseek-ai", "dsh", "package.json");
-      mkdirSync(dirname(packageFile), { recursive: true });
-      writeFileSync(packageFile, JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.2.3-alpha.4" }));
-      const pluginChunkDir = join(fixtureRoot, "node_modules", "bili-context-patch", "dist", "chunks");
-      mkdirSync(pluginChunkDir, { recursive: true });
-      assert.equal(finder(pluginChunkDir), "0.2.3-alpha.4", "host detection must walk up to the exact DSH runtime package");
-      writeFileSync(packageFile, JSON.stringify({ name: "@deepseek-ai/dsh", version: "" }));
-      assert.equal(finder(pluginChunkDir), null, "malformed DSH metadata must fail closed to unknown");
-    } finally { rmSync(fixtureRoot, { recursive: true, force: true }); }
-
-    const sender = runInNewContext(functionSource(compatibilitySource, "__biliSendDshCompatibility") + "\n__biliSendDshCompatibility;", {
-      __biliGetDshRuntimeVersion: () => "0.2.3-alpha.4", JSON,
-    });
-    let sent;
-    sender({ writeHead: (status, headers) => { sent = { status, headers }; }, end: body => { sent.body = body; } }, "http://dsh.example");
-    assert.equal(sent.status, 200);
-    assert.equal(sent.headers["access-control-allow-origin"], "http://dsh.example");
-    assert.deepEqual(JSON.parse(sent.body), { dshRuntimeVersion: "0.2.3-alpha.4" });
-    console.log("  OK the context panel can read the exact DSH kernel version and uses the upstream exact-version list without blocking use");
+    assertDshRuntimeVersion(distDir);
+    console.log("  OK the context panel can read the exact DSH kernel version and uses the plugin's verified exact-version union without blocking use");
   }
   const text = existsSync(join(distDir, "chunks"))
     ? readBiliBuild(join(distDir, "index.js"), "utf8") + "\n" + entryText
@@ -1107,7 +1157,7 @@ export const assertUpstreamUx = async (distPath, clientPath, agentPath) => {
   assert(clientPath !== undefined, "the merged client path is required: pass lib/client.js");
   assert(agentPath !== undefined, "the native agent path is required: pass dist/agent/dsh-native.js");
   assertDistUpstreamUx(distPath);
-  await assertClientUpstreamUx(clientPath);
+  await assertClientUpstreamUx(clientPath, distPath);
   assertAgentUpstreamUx(agentPath);
 };
 
@@ -1120,7 +1170,7 @@ if (process.argv[1] !== void 0 && process.argv[1].endsWith("check-upstream-ux.mj
   const agent = process.argv[4] === "-" ? undefined : process.argv[4] ?? join(here, "vendor", "billion-context", "dist", "agent", "dsh-native.js");
   assertDistUpstreamUx(dist);
   if (client === undefined) console.log("  note: client half not requested; check-wrapper validates the built lib/client.js");
-  else await assertClientUpstreamUx(client);
+  else await assertClientUpstreamUx(client, dist);
   if (agent === undefined) console.log("  note: native agent half not requested; install.mjs validates the staged agent");
   else assertAgentUpstreamUx(agent);
   console.log("upstream ux checks passed");

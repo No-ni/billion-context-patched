@@ -307,9 +307,9 @@ OpenAI 全量重发的大请求可先扫描外围字段并延迟解析消息列�
 
 ### W3：组合层保留与去重
 
-组合层只保留包装包的 insert，保留上游 compaction-basic 设置、四个 preset 的闸门注入及两项 DeepSeek retryPolicy。升级时保留上游新增且兼容的字段，不能因整体替换 inject/config 丢失能力。
+组合层只保留包装包的 insert，保留上游 compaction-basic 设置、四个 preset 的闸门注入及两项 DeepSeek retryPolicy。升级时保留上游新增且兼容的字段，不能因整体替换 inject/config 丢失能力。DeepSeek 重试列表须保留来源层全部码，并包含 `MALFORMED_RESPONSE` 与 DSH 0.3 的默认 `INVALID_TOOL_ARGUMENTS`；用户 profile 的显式覆盖仍最后生效，不强制改写。压缩闸门须同时覆盖嵌套配置与直接 `agentPresets.register`，通过可选服务注入跟踪迟到/重载服务；包装原始共享实例并保留注册者的 this、参数和资源归属，销毁后恢复。只处理既有已知 basic compaction 行，不关闭未知 custom 插件，不改变 isolate 配置；native 未激活时保留原规则。
 
-验收：重建后人工逐项比较选定上游层与最终组合层，并在 DSH 检查 preset 不因缺失闸门服务而卡住。
+验收：`check-wrapper-compat.mjs` 检查最终组合层的默认码、未来来源码保留、幂等和坏锚点拒绝；显式 0.3 host 检查执行真实 retry resolver 并用旧层复现缺项。`check-compaction-gate.mjs` 与 `check-compaction-host.mjs` 覆盖最终 gate 的嵌套/直接注册、四个 preset、服务迟到/重载、原始实例/调用上下文、未激活路径和销毁恢复。真实整机 preset 创建仍需单独确认。
 
 ### W4：重复上游条目与销毁
 
@@ -319,9 +319,9 @@ OpenAI 全量重发的大请求可先扫描外围字段并延迟解析消息列�
 
 ### W5：补齐 fork 父会话关系
 
-seeded create 必须获得对应 fork 的 parentSession，已有父字段保持原值，普通创建不误补父会话。并发 fork 的上下文相互隔离；销毁时恢复所包装服务。
+seeded create 必须获得对应 fork 的 parentSession，已有父字段（包括 null）保持原值，普通创建不误补父会话。兼容旧宿主 `agents.create(options)` 与新宿主 `agents.createFromData(data, options)` 的真实 metadata/header 形状；新宿主通过可选 `sessionData.create` 在正常持久化前补齐 header，不能只改内存而让冷恢复丢失血缘，不直接写用户数据库。并发及嵌套 fork 的上下文相互隔离；保留参数、this、data 原实例及方法。多个包装 owner 共用服务时，任意销毁顺序都不得使存活 owner 失效；最后一个 owner 销毁后恢复原方法及属性描述符，不覆盖后来安装的第三方包装。安装中途失败须撤销已经安装的全部包装，包括可选 sessionData，不能留下失效链；老宿主不因缺少可选服务而阻塞。
 
-验收：`check-wrapper.mjs` 检查并发父会话隔离、已有父字段、非 seeded 创建与服务恢复；`check-runtime.mjs` 用实际 Cordis 服务代理检查包装和恢复。真实 fork 的父关系与压缩状态继承需人工核对。
+验收：`check-wrapper.mjs` 检查并发父会话隔离、已有父字段、非 seeded 创建与服务恢复；`check-runtime.mjs` 用实际 Cordis 服务代理检查双创建入口和恢复；`check-fork-host.mjs` 的独立单元与真实 Cordis scopes 检查 FIFO/LIFO、多 owner 在途销毁、迟到/替换 sessionData、第三方包装及只读方法导致的安装回滚，并保留旧实现负向。真实 0.3 SessionCommandController/SessionData/Store/AgentRegistry 验证 header 落盘、冷恢复、并发/嵌套和旧实现负向对照。真实用户 fork 的压缩状态继承仍需单独确认。
 
 ### W6：包装包版本与更新
 
@@ -344,19 +344,27 @@ bili Web UI 的「配置」页只保留五项 DSH 原生图片预算数字：每
 
 bili 的会话「上下文」标签须在 DSH 客户端内显示官方完整会话详情页 `/__bili/?embed=1#/session/<sessionId>`，不得退化成只有汇总数字的常驻摘要卡。通过 DSH 主进程签发的 browser lease 和带 `data-sidebar-browser-frame` 标记的隔离 webview 加载，每个 DSH 会话使用自己的 partition key；初始文档须为 `about:blank#<lease>`，等待 `dom-ready` 后才加载详情 URL。webview 必须撑满会话内容区的可用宽度，并依据宿主 `--dsh-conversation-viewport-height` 尺寸占满可见高度；不能依赖自动高度容器中的 `height:100%`，不能退回 webview 默认约 300×150 的固有尺寸，窗口缩放后也须继续填满并可在详情内部滚动。该尺寸要求包括 Electron 内部承载详情的页面，不能只测外框。不得恢复被宿主拦截的普通 loopback iframe，不得自行开放 webview、改写 DSH 导航策略或使用未签发的 lease。lease 在申请/加载超时、导航失败（包括首次加载成功后的失败）、组件卸载或会话切换时释放；超时或卸载后迟到的 lease 必须立即释放，迟到的 guest 事件不得重新挂载或导航；未提供兼容 browser bridge 或详情页加载失败时显示现有 `contextView` 摘要作为可读回退，并保留“打开 Web UI”外部入口。按当前会话 ID 进行状态请求，每 10 秒刷新并在组件卸载时取消轮询；首个模型请求前显示等待状态；当前代理返回空 `contextView` 时显示尚无数据；旧代理有状态面板但不返回 `contextView` 时提示代理版本过旧；请求失败显示降级和可复制诊断。不得把其他设置页的 Web UI iframe 改成原生页面。
 
-验收：`check-upstream-ux.mjs` 在生成客户端上检查官方详情路由与会话 ID、status 字段解析、browser lease 申请/初始导航/释放、外链转交、未授权 bridge 与导航失败时的摘要回退、宿主测量视口和 flex 宽高约束、无数据/旧代理区分、轮询卸载清理、没有会话页普通 iframe、补丁幂等及残缺补丁拒绝。真实 DSH 的视觉布局、用户实际插件服务能否在隔离分区中加载仍需本机集成确认。
+**会话归属扩展（2026-12-15，SF-21）**：status parser 的 `viaFallback` 必须规范化为 `o.fallback === true || o.viaFallback === true`，兼容官方后端字段和旧客户端字段；只接受布尔 true，不以 truthy 值代替。两个字段冲突时按该 OR 规则解析。主线程核实真实 route：latest session 没有 conversation 反向索引时，`resolvedConversationId = conversationIdForSession(latest.id) ?? conversationId` 会把请求 host 的 conversationId 写回响应，即使真实 latest 属于另一会话。因此 fallback 不能证明归属，缺反向索引下声称同 host 的 conversationId 也不是证明，不改后端 wire 来掩盖此边界。
+
+最终归属 guard 为 `hostSessionId === void 0 || status?.ok === true && status.viaFallback !== true && status.conversationId === hostSessionId`。宿主 ID 已知时一概拒绝 latest fallback（包括响应声称同 host 的 fallback），只接受有效、非 fallback 且 conversationId 严格相等的状态；缺失、畸形或不匹配的 conversationId 均拒绝，非 fallback 旗标本身不能取代精确身份核对。同用户的其他会话也不属于当前宿主。无宿主 ID 时保留既有全局 latest 语义，不强加不存在的宿主身份。
+
+`framed` 除既有 origin、liveEmbed、sessionId 和归属条件外，还必须要求有效 status 且 `status.sessionId === sessionId`；请求失败或状态失效后不能继续显示陈旧 guest。切换会话、刷新以及响应晚到不得重新挂载旧会话或外来会话详情。当前无数据、首包等待、旧代理提示、外部 Web UI 入口，以及 W8/W10 的 lease 申请、初始 inert 文档、受限导航和释放条件均不放宽；不能以隐藏其他会话为由删除完整详情或摘要回退。
+
+验收：`check-upstream-ux.mjs` 在生成客户端上检查官方详情路由与会话 ID、status 字段解析、browser lease 申请/初始导航/释放、外链转交、未授权 bridge 与导航失败时的摘要回退、宿主测量视口和 flex 宽高约束、无数据/旧代理区分、轮询卸载清理、没有会话页普通 iframe、补丁幂等及残缺补丁拒绝。SF-21 的永久回归必须串联固定官方真实 `handlePluginStatus` route 输出 → 生成客户端真实 parser → 实际 `contextPanel` 的动态渲染：foreign conversation 和任意已知 host 的 latest fallback 的 guest 数为 0，非 fallback 且同 conversation 的 guest 数为 1；覆盖真实后端缺 conversation mapping 回填 host 的负向、声称同 host 的 fallback 拒绝、missing/malformed/false/legacy/conflicting flags、缺失或畸形 conversationId、无 host 的 latest、status.sessionId 不一致、会话切换/刷新晚到和失败后的旧 guest 清理。保留精确旧实现整体迁移（exact old migration）、最终产物字节幂等，以及 partial/duplicate 输入 fail-closed；固定旧行为须在相同动态链路复现串页，不能只匹配正则、复制简化判定或预设 parser 输出。实现与实测结果见 [SF-21 审计](audits/2026-12-15-session-fallback-fix.md)，规范不替代实际检查。真实 DSH 的视觉布局、用户实际插件服务能否在隔离分区中加载仍需本机集成确认。
+
+**官方等价替代**：后续须锁定官方版本及完整构建 commit 来源，去掉 SF-21 本地块后，在最终产物上通过同等动态正反用例及幂等门禁，才切换官方实现。保留 W8、SF-21、来源和 test 映射；版本号变化或 anchor 漂移不构成等价证据。本轮未查询 latest、未升级 vendor，版本仍为 0.9.2，仅限仓库与隔离测试，不安装、重启或发布；真实 UI、长期运行和断电恢复尚未完整验收。
 
 ### W9：DSH 兼容性说明与非阻断提示（0.9.0）
 
-会话「上下文」页保留默认收起、可键盘操作的兼容性说明，并在打开页面时读取当前 DSH 内核版本。版本读取来自代理进程对 `@deepseek-ai/dsh/package.json` 的只读检查，不猜测 Electron/User-Agent 或桌面产品版本。提示豁免名单严格采用 dsh.so 截至 2026-12-12 对上游 `billion-context@0.1.219` 公开 L5 验证通过的两个**精确版本**：`0.2.3-alpha.2` 与 `0.2.3-alpha.4`；不推导连续范围。检测到其他版本或无法读取版本时，在上下文页显示可关闭提示，说明“未列入上游验证清单/无法确认，不代表不兼容”，并允许继续使用。用户确认仅按精确 DSH 版本和验证清单标识保存；版本或清单变化时重新判定。兼容性提示不阻拦安装、启动或使用，也不声称本定制构建获官方认证。
+会话「上下文」页保留默认收起、可键盘操作的兼容性说明，并在打开页面时读取当前 DSH 内核版本。版本由 native 所在的宿主进程从实际宿主入口解析并只读检查 `@deepseek-ai/dsh/package.json`，通过子进程环境和既有 watcher 注册/心跳传给代理；代理保留有限文件查找作为 CLI 降级，不猜测 Electron/User-Agent 或桌面产品版本。首次未知不能永久缓存；无效或缺失报告不覆盖已确认版本，不同存活宿主报告冲突时返回未知，死亡宿主的报告须清除。按第 9 节 2026-12-15 的用户需求变更，本插件已验证支持范围采用「上游公开验证通过的精确版本 ∪ 本定制版本地测试通过的精确版本」。当前并集仅为 `0.2.3-alpha.2`、`0.2.3-alpha.4`、`0.3.0-rc.1`：前两项来源于 dsh.so 截至 2026-12-12 对上游 `billion-context@0.1.219` 的公开 L5 记录，后一项来源于本定制版的本地测试记录；来源与覆盖边界见 MAINTENANCE，不把上游原包记录说成本定制包获官方认证。命中并集不显示版本提示；检测到未列入本插件已验证支持范围的版本或无法确认版本时，在上下文页显示可关闭、非阻断提示，说明“尚未验证/无法确认，不代表不兼容”，并允许继续使用。UI 不额外强调两类来源的区别，保留默认收起的手动说明与证据入口。用户确认仅按精确 DSH 版本和支持清单标识保存；版本或清单变化时重新判定。不得外推 `0.2.3-alpha.3`、`0.3.0-rc.2`、`0.3.0` 正式版或连续范围；兼容性提示不阻拦安装、启动或使用，也不称官方认证。
 
-验收：`check-upstream-ux.mjs` 检查版本读取端点的路径查找、异常降级、CORS 响应、提示名单的精确匹配（含不把离散记录外推成区间）、未知版本、确认状态按版本隔离、刷新重查、文案中英文、可关闭的非阻断展示、原手动兼容性说明和证据链接、补丁幂等及残缺补丁拒绝。离线检查不替代真实 DSH 窗口上的版本读数与提示视觉验收。
+验收：`check-dsh-runtime.mjs` 在最终 chunks 上验证宿主/代理目录分离、ASAR 与普通 Node 的读取边界、真实 manifest 身份与精确版本、启动环境、已有代理注册及心跳重试、未知后恢复、存活/死亡/冲突宿主、旧 helper 迁移和幂等；同步 runtime 检查接入候选替换前门禁。`check-upstream-ux.mjs` 须在最终生成客户端检查版本读取端点的路径查找、异常降级和 CORS 响应；三个精确版本均命中支持并集且不提示，`0.2.3-alpha.3`、`0.3.0-rc.2`、`0.3.0` 正式版等未列版本以及未知版本显示可关闭、非阻断提示，不把离散记录外推成区间；确认状态按精确版本与支持清单标识隔离，清单变更使旧确认失效，刷新重查；中英文文案统一表达本插件已验证支持范围，不在 UI 额外强调来源区别，不称官方认证；保留原手动兼容性说明、证据链接、补丁幂等及残缺补丁拒绝。本地 `0.3.0-rc.1` 的测试映射和未覆盖边界留在 MAINTENANCE；此处是更新后的验收要求，不代表本轮已运行或通过。离线与真实宿主模块检查均不替代真实 DSH 窗口上的版本读数与提示视觉验收。
 
 ### W10：bili 设置页与插件配置页使用隔离 WebView（0.9.1）
 
-DSH 的 `settings.section` bili 页面和 `plugins.bundle.config` 页面共用官方 bili panel。两处都必须保留官方 `/__bili/?embed=1&lang=…#/…` 页面、主题/语言、六个页面导航和“打开 Web UI”入口，但不得通过普通 loopback iframe 加载；DSH 会拦截这类子框架导航。改由 `ContextWebview` 申请宿主批准的 `dshDesktop.browser` lease，设置页与 bundle config 各用独立 workspace key/隔离 partition；保留设置页专属标题，bundle config 不额外显示该标题。host bridge 缺失或导航失败时显示清楚的不可用提示并保留外部打开入口。不得改为重建原生设置页、改写 DSH 安全策略、复用会话详情页的 partition，或使用未签发的 lease。
+DSH 的 `settings.section` bili 页面和 `plugins.bundle.config` 页面共用官方 bili panel。bundle config 注册 key 必须是实际安装的包装包名 `bili-context-patch`，不能残留上游包名 `billion-context`；宿主按包名寻找页面。两处都必须保留官方 `/__bili/?embed=1&lang=…#/…` 页面、主题/语言、六个页面导航和“打开 Web UI”入口，但不得通过普通 loopback iframe 加载；DSH 会拦截这类子框架导航。改由 `ContextWebview` 申请宿主批准的 `dshDesktop.browser` lease，设置页与 bundle config 各用独立 workspace key/隔离 partition；保留设置页专属标题，bundle config 不额外显示该标题。host bridge 缺失或导航失败时显示清楚的不可用提示并保留外部打开入口。不得改为重建原生设置页、改写 DSH 安全策略、复用会话详情页的 partition，或使用未签发的 lease。
 
-验收：`check-upstream-ux.mjs` 从生成客户端实际渲染两个共享 panel 分支，检查官方 route、六个导航项、config 导航、标题差异、外部入口、不可用提示与两种独立 workspace key；并断言合并客户端没有普通 `iframe`、缺失其一 key 的部分补丁会失败。通用 lease 申请/释放、初始 inert 页面、失败/卸载清理和 webview 布局由同一检查中的生命周期用例覆盖。真实 DSH 重启后分别打开 bili 设置页与插件 bundle config 页确认最终 Electron 显示仍需人工集成验收。
+验收：`check-wrapper-compat.mjs` 执行最终合并客户端的实际 apply，显式 0.3 host 检查运行真实管理器 config ledger 并验证包名寻址，旧 key 对照必须失败；`check-upstream-ux.mjs` 从生成客户端实际渲染两个共享 panel 分支，检查官方 route、六个导航项、config 导航、标题差异、外部入口、不可用提示与两种独立 workspace key；并断言合并客户端没有普通 `iframe`、缺失其一 key 的部分补丁会失败。通用 lease 申请/释放、初始 inert 页面、失败/卸载清理和 webview 布局由同一检查中的生命周期用例覆盖。真实 DSH 重启后分别打开 bili 设置页与插件 bundle config 页确认最终 Electron 显示仍需人工集成验收。
 
 ## 5. 安装与运维的定制行为
 
@@ -378,11 +386,11 @@ DSH 的 `settings.section` bili 页面和 `plugins.bundle.config` 页面共用�
 
 ### I3：安装合并与配置保留
 
-将 dependencies/bundles 合并为包装包，保留其他插件；按正确寻址迁移旧配置及旧 !!js 跟随行。包装包已有字段优先，旧加速器配置只补缺失字段；已有 disabled 和渠道选择保持原值，不能因重装重新启用或删除配置。自定义表达式不当作旧跟随行删除；YAML 的别名、合并键、标签、注释及无关数据须保持语义。备份仅轮换本包生成的最近 3 份。
+将 dependencies/bundles 合并为包装包，保留其他插件；按正确寻址迁移旧配置及旧 !!js 跟随行。包装包已有字段优先，旧加速器配置只补缺失字段；已有 disabled 和渠道选择保持原值，不能因重装重新启用或删除配置。只迁移本包装包历史上实际生成的精确 `!!js` 跟随表达式；仅包含包装包名不足以证明来源，带用户附加条件的自定义表达式不得删除。YAML 的别名、合并键、标签、注释及无关数据须保持语义。备份仅轮换本包生成的最近 3 份。
 
-插件管理器安装不执行安装脚本；包装包首次启用时完成等价合并——从 `dsh.profile.bundles` 移除两个上游、保留 `dependencies`，迁移旧设置并协调宿主重载。写入必须使用宿主文件锁及原子替换，不能丢失并发安装的无关字段；重载失败需重试，不能只改磁盘后宣称成功。
+插件管理器安装不执行安装脚本；包装包首次启用时完成等价合并——从 `dsh.profile.bundles` 移除两个上游、保留 `dependencies`，迁移旧设置并协调宿主重载。写入必须使用宿主文件锁及原子替换，不能丢失并发安装的无关字段；重载失败需重试，不能只改磁盘后宣称成功。宿主 HMR 返回任何非空 `restartReason`（包括 `module-comparison` 和 `package-moved`）或仍有待协调项时，保留未完成状态并阻止后续默认写入；不得自动重启应用或把已经保存的 profile 当作运行期已完成迁移。
 
-验收：`check-wrapper.mjs` 检查重复安装、分行禁用状态、渠道选择、YAML 迁移和无关插件；`check-runtime.mjs` 检查官方文件锁、并发字段、回滚、备份轮换与重载失败重试。完整管理器安装仍需真实 DSH 验证。
+验收：`check-wrapper.mjs` 检查重复安装、分行禁用状态、渠道选择、YAML 迁移和无关插件，并覆盖精确历史 follow 与用户附加条件、直接/alias 表达式和幂等；`check-runtime.mjs` 检查官方文件锁、并发字段、回滚、备份轮换，以及 module-comparison/package-moved/未知重启原因、pending、包装未激活的未完成与重试；空重启原因和无关非致命 warnings 的成功对照保留。完整管理器安装仍需真实 DSH 验证。
 
 ### I4：指定中转渠道压缩默认值
 
@@ -447,21 +455,25 @@ B6 的 fork 选钥匙与 B11 的默认开启必须分别核对；B12–B17 涉�
 - **IMG-08 已删除（2026-11-21）**：`imageRetention`、`imageRetentionKeepLastUser`、`imageRetentionMaxDim`、`imagePrompt` 及对应环境变量不再生效；旧配置文件里的这些键由预算卡的“恢复默认”顺手清理。
 - **IMG-09 已删除（2026-11-21）**：配置页不再提供折叠、压缩、约定的开关；只保留 IMG-10/10a 的五项数字，见 W7。
 - **IMG-10 控制宿主请求图片数量**：图片卡默认将支持的 DeepSeek API Key 与 account 路由设置为每条请求最多 20 张、超限时每批退役 10 张；卡片可调整两个数值，且退役数量不能超过上限。设置持久化在宿主对应路由中，关闭或移除本包装插件后仍生效；显式插件值覆盖宿主值，未配置插件值时保留用户已填写的宿主限额并仅补缺项。不向不受支持的提供方、嵌套路由或含自定义表达式的配置写入默认值。
-- **IMG-10a PI 路由图片预算**：插件安装后为 `llm-pi-ai` 的 provider profile 设置每图 `requestImageMaxBytes=153600`、每图 `requestImagePixelBudget=1440000` 和每请求 `maxRequestImageBytes=2097152`；这些值可在图像设置卡调整。插件配置值写入对应 provider 的设置路径并覆盖宽松的 provider 值；请求编码沿用 DSH 的紧凑 JPEG/WebP 质量阶梯。插件卸载时只恢复插件实际写入且期间未被用户改动的字段。只填写用户已保存配置的 provider profile：未配置的 catalog 路由不写入，因为 DSH 把存在 profile 的 provider 显示为已配置，替它们建档会把没人用过的 provider 全部呈现为已配置。所有 profile 同属一个 `llm-pi-ai` 命名空间，逐条写入后必须重新读取版本号；版本冲突只重试当前路由，不得因此放弃整轮。用户在设置里删除某个 provider profile 后，插件在下一轮写入前清理该 profile 的备份记录，不能把已删除的路径继续写回备份文件。插件被销毁时若宿主的 settings 服务已经不可用（宿主关闭时先销毁服务再跑插件卸载钩子），恢复直接跳过、不报错；服务仍可用时按原规则恢复。备份文件里的每条字段记录都必须带字段名，重启后的新进程才能按名字恢复对应键；读取到旧版本没有字段名的记录时，三个字段齐全的按 `PI_IMAGE_KEYS` 顺序补名（写入顺序固定，可以无损迁移），无法对应的残缺记录丢弃，并把规范化后的结果写回，不能把无法恢复的条目继续留在文件里。写入循环在 settings 或 llm 服务已不可用时结束本轮，不得在关闭阶段读取服务。配置文件暂时无法解析时按内建默认值继续本轮并只告警一次，不能因此永久停写；文件修好后由 watcher 自动恢复。单条路由的写入失败（含冲突重试耗尽）只跳过该路由，后续路由仍要处理，不能因为一个 provider 报错让其余 provider 饿死。插件销毁时若本轮写入仍在进行，先等它完成并记录备份，再执行恢复，不能在在途写入结束后留下无人认领的预算值。备份文件损坏时改名保存为 `.corrupt-<时间戳>` 并从空表开始，不能静默覆盖；写入统一走唯一临时文件加原子 rename，读改写时保留文件里其他进程的条目，只删除本进程明确移除的键；写失败只告警，不阻断已经生效的预算写入，删除失败也不能变成未处理的 rejected promise。
+- **IMG-10a PI 路由图片预算**：插件安装后为 `llm-pi-ai` 的 provider profile 设置每图 `requestImageMaxBytes=153600`、每图 `requestImagePixelBudget=1440000` 和每请求 `maxRequestImageBytes=2097152`；这些值可在图像设置卡调整。插件配置值写入对应 provider 的设置路径并覆盖宽松的 provider 值；请求编码沿用 DSH 的紧凑 JPEG/WebP 质量阶梯。插件卸载时只恢复插件实际写入且期间未被用户改动的字段。只填写用户已保存配置的 provider profile：未配置的 catalog 路由不写入，因为 DSH 把存在 profile 的 provider 显示为已配置，替它们建档会把没人用过的 provider 全部呈现为已配置。旧 dict profile 同属一个 `llm-pi-ai` 命名空间；DSH 0.3 的独立 `llm-pi-ai-provider` 行则使用该行的 settingsNs 和根路径。独立行须由宿主 configEditor 中实际运行插件身份、Config schema 与 provider 配置共同证明，不能按行 ID、名称猜测或给任意根路由写入。两种形态都保留备份、删除清理、重启恢复与用户后改保护；不创建未配置路由。逐条写入后必须重新读取版本号；版本冲突只重试当前路由，不得因此放弃整轮。用户在设置里明确删除某个 provider profile 后，插件在下一轮写入前清理该 profile 的备份记录，不能把已删除的路径继续写回备份文件。`settings.describe()` 只返回活动行；独立 PI 行暂时不可见、被关闭、服务重载或另一个宿主看不到该命名空间，不构成删除证据，须保留可恢复备份。不属于本 writer 的记录不得被本 writer 清理；同一记录有多个存活 owner 时，不得提前恢复仍被使用的预算，旧记录迁移与冷恢复保持保守。插件被销毁时若宿主的 settings 服务已经不可用（宿主关闭时先销毁服务再跑插件卸载钩子），恢复直接跳过、不报错；服务仍可用时按原规则恢复。备份文件里的每条字段记录都必须带字段名，重启后的新进程才能按名字恢复对应键；读取到旧版本没有字段名的记录时，三个字段齐全的按 `PI_IMAGE_KEYS` 顺序补名（写入顺序固定，可以无损迁移），无法对应的残缺记录丢弃，并把规范化后的结果写回，不能把无法恢复的条目继续留在文件里。写入循环在 settings 或 llm 服务已不可用时结束本轮，不得在关闭阶段读取服务。配置文件暂时无法解析时按内建默认值继续本轮并只告警一次，不能因此永久停写；文件修好后由 watcher 自动恢复。单条路由的写入失败（含冲突重试耗尽）只跳过该路由，后续路由仍要处理，不能因为一个 provider 报错让其余 provider 饿死。插件销毁时若本轮写入仍在进行，先等它完成并记录备份，再执行恢复，不能在在途写入结束后留下无人认领的预算值。备份文件损坏时改名保存为 `.corrupt-<时间戳>` 并从空表开始，不能静默覆盖；写入统一走唯一临时文件加原子 rename，锁须覆盖完整读取、合并和提交事务，不能仅靠 rename 防止并发丢更新；锁争用有界，异常或崩溃后的资源可安全回收。读改写时保留文件里其他进程的条目，只删除本进程明确移除的键；写失败只告警，不阻断已经生效的预算写入，删除失败也不能变成未处理的 rejected promise。
 - **IMG-11 已删除（2026-11-21）**：原“把宿主退役占位恢复成插件原文”的兼容逻辑已删除；宿主怎样退役图片就怎样显示。该项当时的口径是“插件不再解析或改写占位文本”。2026-11-22 用户要求重新放开这条限制，具体边界由 IMG-12 给出：只在出站 body 上还原，不改写宿主历史，也不改变占位文本本身的语义。
 - **IMG-12 宿主退役占位还原（缓存前缀）**：DSH 在请求组装阶段把超出图片预算的旧图替换成占位文本（`[image omitted to fit request image limits; …]`）。代理在出站 body 发出前，用同一会话此前实际发出过的「说明文本 + 图片」两段原样换回占位，使被还原的那部分与退役前逐字节一致，提供方前缀缓存继续命中。缓存按会话保存插件亲眼见过的出站字节，上限 96 张、64 MiB、64 个会话，并另设 256 MiB 的全局上限（超限淘汰最久未使用的会话）；只处理 `image omitted to fit request image limits;` 变体，text-only 等其他占位不动；解析不到同会话字节时保留占位并记 debug，解析出错只 warn。宿主可能把整条消息的文本块合并成一个字符串再退役图片（OpenAI Chat 路径），此时按占位把字符串切开重建 text+handle+image 数组；只要求 sha256 token 与“去掉占位、去掉 accelerator 的 `<acp …>` 引用后”的文本一致，重建时保留当前请求的文本和引用，只把 handle 与 image 放回。开关 `imageRestoreHostOffload` 默认开启，环境变量 `BILI_IMAGE_RESTORE` 可覆盖；关闭时占位原样发出。还原只决定线上字节，不承诺两套账一致——图片不计入 token，由 IMG-13 或上游拒绝兜底。
 - **IMG-13 上游上传超限兜底**：上游以 413 拒绝且报错文本指向上传或请求体大小（`upload limit`、`upload size`、`payload too large`、`entity too large`、中文“请求体过大/上传大小超限”等），且不是图片数量墙时，代理在同一请求内强制一次有界压缩并按同一上游重发：目标窗口取当前请求体估算、`stats.lastInputTokens` 与模型窗口的最小值，第一轮乘 0.6、第二轮乘 0.35；成功即把折叠后的请求与响应交给调用方并记 `[upload-413]` 日志，失败或不满足条件时把原 413 原样透传。只有报错文本本身是泛化的 `request_too_large` 时，还要求解析不到上下文窗口才按上传超限处理；真实上下文溢出仍由既有分支优先。失败路径必须把 `stats.requests` 恢复到进入本分支前的值，并撤销 `overflowRefold` 对 `pendingForward` 的 body/prepared 替换，不能把未成功的折叠计数成一次请求，也不能让后续记忆保存折叠后的错误视图。不学习、不记录任何上传软上限——渠道之间与同一渠道都会变化。上下文溢出（400/413 带溢出标记）与图片数量墙继续由既有分支处理，IMG-13 不抢占它们的优先级。
 
 五项预算键是 `maxRequestImages`、`imageOffloadCountQuantum`、`requestImageMaxBytes`、`requestImagePixelBudget`、`maxRequestImageBytes`。B16 把这五项连同 IMG-12 的开关 `imageRestoreHostOffload` 一起登记进代理与 native 宿主两个构建的 `KNOWN_TOP_LEVEL_KEYS`（旧构建按原五项形态迁移）；真正未知键的告警与去重保持。B17 只保留预算卡：五项数字之外只增加 IMG-12 的还原开关，IMG-13 没有独立控件。
 
-验收：`scripts/check-image-card.mjs` 覆盖五项默认值、边界、坏配置禁用、保存与恢复默认，并断言折叠/尺寸/约定控件不存在；`scripts/check-image-budget.mjs` 覆盖两条 DeepSeek 路由与 PI provider 路由的持久化、用户显式值、配置变化及卸载恢复，并覆盖同一 `llm-pi-ai` 命名空间下五条 provider 路由逐条写入（模拟每次写入使版本号 +1、过期快照返回 `SETTINGS_CONFLICT`）与未配置 catalog 路由不写入，并覆盖运行中新增 provider 后由 `settings/document-updated` 自动写入、删除 provider 后清理失效备份、备份记录跨重启恢复、settings 服务已销毁时卸载既不抛错也不告警、坏配置回退默认并在修复后恢复、单条路由失败不阻断后续路由、在途写入时销毁仍会恢复并删除备份；`scripts/check-upstream-ux.mjs` 验证五项键不误报、未知键仍告警且去重。已删除的折叠、压缩、约定与回执不再有检查，因为行为本身不存在；真实浏览器保存/重载仍需人工确认。IMG-12/IMG-13 由 `scripts/check-e2e-mock.mjs` 覆盖：同一会话先发原图再发占位，断言重发的消息内容与原图的 text 段、image 段逐字节一致，开关关闭时占位留在线上且没有图片段；再让本地网关对 `/v1/chat/completions` 返回一次上传超限 413，断言同一路径至少发送两次、后一次更小且日志出现 `[upload-413]` 的 folded once 记录；并覆盖宿主把内容合并成字符串时的还原（保留当前 ACP 引用、只放回 handle+image），以及泛化 `request_too_large` 与中文“请求体过大”两种 413。`check-upstream-ux.mjs` 覆盖新键与原五项注册表的迁移，`check-image-card.mjs` 覆盖开关的默认值、保存与恢复默认。
+验收：`scripts/check-image-card.mjs` 覆盖五项默认值、边界、坏配置禁用、保存与恢复默认，并断言折叠/尺寸/约定控件不存在；`scripts/check-image-budget.mjs` 覆盖两条 DeepSeek 路由与 PI dict/独立行的持久化、可信 schema/provider 身份和非 PI 拒绝、用户显式值、配置变化及卸载恢复；显式 0.3 `check-image-budget-host.mjs` 使用实际 Cordis/Loader/SettingsForms/PI adapter/provider 验证独立根行、运行新增/删除、真实版本冲突、恢复及服务关闭；并覆盖同一 `llm-pi-ai` 命名空间下五条 provider 路由逐条写入（模拟每次写入使版本号 +1、过期快照返回 `SETTINGS_CONFLICT`）与未配置 catalog 路由不写入，并覆盖运行中新增 provider 后由 `settings/document-updated` 自动写入、删除 provider 后清理失效备份、备份记录跨重启恢复、settings 服务已销毁时卸载既不抛错也不告警、坏配置回退默认并在修复后恢复、单条路由失败不阻断后续路由、在途写入时销毁仍会恢复并删除备份；实际 Node worker 回归在相同旧快照和受控读改写时序下验证不同键不丢失，活锁/不完整锁保守超时、死亡 holder/遗留 takeover claim 可回收；独立行关闭/暂缺与跨 profile 同 provider/namespace 的恢复由单元和真实 host 双重覆盖。`scripts/check-upstream-ux.mjs` 验证五项键不误报、未知键仍告警且去重。已删除的折叠、压缩、约定与回执不再有检查，因为行为本身不存在；真实浏览器保存/重载仍需人工确认。IMG-12/IMG-13 由 `scripts/check-e2e-mock.mjs` 覆盖：同一会话先发原图再发占位，断言重发的消息内容与原图的 text 段、image 段逐字节一致，开关关闭时占位留在线上且没有图片段；再让本地网关对 `/v1/chat/completions` 返回一次上传超限 413，断言同一路径至少发送两次、后一次更小且日志出现 `[upload-413]` 的 folded once 记录；并覆盖宿主把内容合并成字符串时的还原（保留当前 ACP 引用、只放回 handle+image），以及泛化 `request_too_large` 与中文“请求体过大”两种 413。`check-upstream-ux.mjs` 覆盖新键与原五项注册表的迁移，`check-image-card.mjs` 覆盖开关的默认值、保存与恢复默认。
 
 ## 9. 决策记录
 
 | 事项 | 依据与结果 |
 | --- | --- |
+| 已验证支持范围采用精确版本并集（2026-12-15，W9） | 用户明确将 0.9.2 的支持范围改为「上游公开验证通过的精确版本 ∪ 本定制版本地测试通过的精确版本」。当前为 `0.2.3-alpha.2`、`0.2.3-alpha.4`、`0.3.0-rc.1`；不外推 `0.2.3-alpha.3`、`0.3.0-rc.2`、`0.3.0` 正式版或连续范围，不称官方认证。命中并集不提示；未知或未列入本插件已验证支持范围时显示可关闭、非阻断提示。UI 不额外强调验证来源区别，来源和覆盖边界留在维护记录；确认状态按精确版本与支持清单标识保存，清单变化须重新判定。取代此前 W9 仅采用上游名单的策略，历史审计不改写。用户同时授权完成后安装本机 DSH；文档子任务仅修改指定文档，构建、检查及安装由主线程执行并据实记录，不能将本次需求登记当作检查通过或安装完成。版本保持 0.9.2，不创建新版本。 |
+| 官方 fallback/viaFallback 串页修复（2026-12-15，W8 / SF-21） | 用户在上一轮「只修自有」之后明确授权本地修复官方字段错配与归属判断，官方等价实现后切换。来源固定 bili npm 0.1.219 / build `9c4e7d4b4e6df7272387fee4f18ad6fac55d2c8b`，未查询 latest、未升级 vendor；规范化两种布尔字段，已知 host 拒绝全部 latest fallback（含缺反向索引而回填同 host），严格核对有效、非 fallback 的 status/conversationId，不改后端 wire；framed 再核对 status.sessionId，无 host 保留全局 latest，原等待/无数据/旧代理/外链/lease 条件不放宽。永久真实链路正反、迁移和幂等门禁及官方替代证据按 W8 登记。修复轮保持 0.9.2，执行仓库修复、候选生成与隔离门禁，不安装/重启/提交/推送/发布；实际结果见 SF-21 审计。随后用户另行授权安装到本地 DSH 供自行测试，安装仍不自动重启或发布。真实 UI/长期/断电未完整验收，上一轮未修结论保留。 |
+| 自有实现遗漏修复（2026-12-15） | 用户要求修复复查确认的全部自有问题并记录：IMG-10a 的暂缺行、跨 writer 与并发备份，W5 多 owner/中途失败清理，I3 自定义跟随表达式与 HMR 未完成结果。本轮保持 0.9.2、更新构建标识，仅构建和隔离验证，不授权再次安装、重启、提交、推送或发布。上游已有的 fallback/viaFallback 错配保留为未修问题，不混记为自有修复。 |
+| DSH 0.3 适配与 0.9.2 本机安装（2026-12-14） | 用户明确要求修复隔离测试发现的全部问题，测试通过后以 0.9.2 安装并记录独立修复；扩展 IMG-10a 到宿主已配置的独立 PI provider 行。保留旧 dict、用户显式设置及当时的 W9 精确名单；该仅采用上游名单的策略后由 2026-12-15 并集需求取代。不因此扩大官方认证范围，不授权重启、提交、推送或发布。 |
 | 默认开启缓存钥匙 | 用户明确要求；旧实现见 `537d590`；0.5.0 的 `f2b9fd6` 刷新基线时漏迁，属于回归，不是需求变更 |
 | 默认关闭插件道增量消息 ID（R1） | 0.8.2 本机安装后用户纠正开关方向，要求使用 `false` 绕过折叠后的全文回退。构建将上游的默认比例从 100% 调整为 0%，保留配置与环境变量覆盖。 |
-| DSH 兼容提示使用上游精确验证名单（W9） | 用户明确要求以 dsh.so 对上游 `0.1.219` 的 `0.2.3-alpha.2` 与 `0.2.3-alpha.4` 作为提示豁免依据；其他或无法读取的版本显示可关闭、非阻断提醒。仅按精确版本匹配，不外推连续范围，不声称本定制构建获官方认证，不限制安装或使用。 |
+| DSH 兼容提示使用上游精确验证名单（W9；已被 2026-12-15 并集策略取代） | 原决定：用户明确要求以 dsh.so 对上游 `0.1.219` 的 `0.2.3-alpha.2` 与 `0.2.3-alpha.4` 作为提示豁免依据；其他或无法读取的版本显示可关闭、非阻断提醒。仅按精确版本匹配，不外推连续范围，不声称本定制构建获官方认证，不限制安装或使用。该“仅采用上游名单”决定由本节 2026-12-15 的精确版本并集需求取代；保留原依据及历史审计，不以新策略改写历史验证结论。 |
 | 未指定渠道默认不压缩 | 用户明确要求只有明确选择压缩的渠道才压缩；渠道无配置时 accelerator 不发送 `x-accel-compress`，B1 将缺失/空/未知指令设为 off，仅显式 `on` 可使用全局算法。全局 `upstream.encoding` 不再隐式开启其他渠道的压缩 |
 | B30 保存本地请求原文 | 用户要求在调试时留存实际调用内容以逐条排查，且必须防止无限增长。0.8.5 增加独立有界归档，沿用现有调试开关。 |

@@ -10,6 +10,9 @@
 | [发布流程](RELEASING.md) | 本地准备、提交审阅、CI 核验与失败重跑 |
 | [实现历史](PATCHES.md) | 补丁细节、历史方案与测量记录 |
 | [自修复记录](SELF-FIXES.md) | 上游尚未修复、由本仓库自行修复的行为，以及合并上游时的复核方法 |
+| [会话 fallback 错配与串页永久修复](audits/2026-12-15-session-fallback-fix.md) | W8 / SF-21：固定官方来源、后续授权、已知 host 拒绝所有 latest fallback（含缺反向索引回填 host）、真实 route/parser/contextPanel 回归计划与官方替代条件；验证待主线程填入 |
+| [自有实现生命周期与首次迁移修复](audits/2026-12-15-own-lifecycle-fixes.md) | 六项自有遗漏、来源区分、永久回归、隔离验证和未安装边界；当轮 fallback 未修结论保留，后续见 SF-21 |
+| [DSH 0.3 适配与 0.9.2 本机安装](audits/2026-12-14-dsh-030-compat-fixes.md) | 六项独立修复、真实宿主模块隔离验证、正式安装核验及未覆盖边界 |
 | [DSH NEXT 会话上下文页白屏](audits/2026-12-13-native-context-panel.md) | W8：宿主拦截 loopback iframe 的根因、官方历史方案与原生 status/contextView 修复及验证边界 |
 | [DSH 兼容性说明](audits/2026-12-13-dsh-compatibility-notice.md) | W9：上游市场实测范围、建议版本、定制构建边界和非阻断提示 |
 | [bili 设置页和 bundle config 白屏](audits/2026-12-14-settings-panel-webview.md) | W10：共享设置 panel 残留普通 loopback iframe 的根因、lease 修复、相邻 iframe 扫描、测试夹具复核与安装验收 |

@@ -1144,13 +1144,15 @@ OpenAI 插件道在全量解析时按顺序对照统一记录中的上轮核心�
 
 ## 52. 按上游验证记录自动提示 DSH 版本（W9）
 
+**历史策略已被取代（2026-12-15）**：本节与第 51、56 节的“仅采用上游精确名单”决定由第 59 节的精确版本并集策略取代；以下保留当时需求、实现及验证边界，相关历史审计不改写。
+
 **需求确认**：用户指定将 dsh.so 对上游 `billion-context@0.1.219` 的公开实测版本直接作为本插件提示判定依据。精确名单为 DSH `0.2.3-alpha.2` 与 `0.2.3-alpha.4`；不把两点扩展为范围。名单以外代表“未列入上游验证清单”，不表示确定不兼容，也不声称本定制构建获得官方认证。
 
-**版本读取**：当前前端 `dshDesktop` bridge 未提供 DSH 内核版本字段，不能用 Electron 或 User-Agent 猜。代理服务增加只读 `GET /__bili/plugin/compatibility`，在 Node 端从当前插件模块路径向上最多八层读取 `node_modules/@deepseek-ai/dsh/package.json` 的 `version`，与上游已有 DSH 版本探测使用同一查找路径。响应允许跨源客户端读取，并只返回内核版本；找不到或元数据异常返回 `null`。不新增 DSH 主进程 API，也不触及安装规则。
+**版本读取**：当前前端 `dshDesktop` bridge 未提供 DSH 内核版本字段，不能用 Electron 或 User-Agent 猜。初版只在代理插件目录向上查找，不能覆盖宿主内核位于另一目录树的 Electron ASAR 环境，且首次失败被永久缓存；该方案已由下述修复替代。`scripts/patch-dsh-runtime.mjs` 在 native 共用 launcher 中从 `process.argv[1]` 宿主入口解析并只读检查 `@deepseek-ai/dsh/package.json` 的身份与精确版本，使用宿主可读 ASAR 的文件系统；经独立子进程环境和既有 watcher 注册/心跳传给代理。普通 Node 不猜 ASAR 路径，代理保留有限本地查找作为 CLI 降级且不永久缓存未知。同一 PID 的有效版本冲突或不同存活宿主版本冲突返回 `null`，缺失/无效报告不覆盖已确认值，死亡宿主报告清除。只读 `GET /__bili/plugin/compatibility` 的 JSON/CORS 契约不变，不修改全局环境、不新增 DSH 主进程 API，也不触及安装规则。
 
 **界面行为**：会话「上下文」页加载时读取一次，点“刷新”时重查。命中精确上游验证名单不提示；其他/未知版本显示可关闭的非阻断提示，保留原有手动兼容性说明与证据链接。“我知道了”按精确 DSH 版本及清单标识保存；换版本或更新验证名单后重新提示。页面仍可浏览完整会话数据，提示不拦截安装、启动或继续使用。
 
-**验证**：`check-upstream-ux.mjs` 对查找函数用临时 node_modules 树验证精确读取与损坏清单降级；用假响应验证 endpoint JSON/CORS；客户端测试 exact-match、不外推、未知值、版本隔离的确认状态、中英文文案、刷新触发、非阻断状态与可关闭操作，并检查幂等和部分补丁拒绝。离线检查通过后仍需在真实 DSH 中确认 endpoint 返回的版本及实际提示显示，本轮不安装候选、不重启 DSH。
+**验证**：`check-dsh-runtime.mjs` 从最终 runtime/launcher chunk 提取实际 helper、watcher 路由、spawn 调用和 heartbeat loop/worker，验证真实 vendor 布局与宿主目录分离、ASAR/普通 Node、精确 manifest、null 后恢复、环境 seed、注册重试、心跳重试、存活/死亡/冲突宿主、JSON/CORS 与旧 helper 迁移/部分补丁拒绝；同步 runtime 检查经 `check-upstream-ux.mjs` 接入候选替换前门禁，完整 launcher 检查接入离线门禁。原客户端 exact-match、不外推、版本隔离确认、中英文、刷新、非阻断与关闭检查保留。离线检查不代表真实 DSH 的读数和视觉验收，本轮不安装候选、不重启 DSH。
 
 ## 53. 2026-12-14：bili 设置页 loopback iframe 白屏（W10）
 
@@ -1173,3 +1175,49 @@ OpenAI 插件道在全量解析时按顺序对照统一记录中的上轮核心�
 发布前独立审查发现共用 `ContextWebview` 在申请超时后只设置 failed，迟到的 lease 仍可挂载；被移除的 guest 的迟到 dom-ready 仍可导航。首次成功加载后，fail 又因 loaded 为 true 忽略后续主框架导航失败，使页面不回退且继续持有 lease。
 
 失败状态现在阻止所有迟到挂载/导航，申请在超时或卸载后完成时立即释放；首次成功不再禁止后续失败清理。subframe 和 `ERR_ABORTED` 仍不误触发回退。精确的旧 helper 支持整体迁移，未知残缺版本继续拒绝。`check-upstream-ux.mjs` 直接执行生成客户端，覆盖超时/卸载前后完成申请、guest 移除后的迟到事件、ready 后主框架失败、忽略子框架/取消事件、订阅清理及仅释放一次，并验证旧 helper 迁移后的字节一致。
+
+## 56. 2026-12-14：DSH 0.3 真实宿主链路适配（0.9.2）
+
+本次不升级 bili/accelerator 来源，针对本机 DSH `0.3.0-rc.1` 隔离测试的缺口修复：
+
+- **W5 fork**：旧 shim 只包 `agents.create(options)`；真实 controller 改为先 `SessionData.fork → sessionData.create` 写 seeded header，再 `agents.createFromData(data, options)`。因此双 AgentRegistry 入口之外，还须在可选 sessionData.create 的正常创建前补 parentSession，保证 JSONL 冷恢复也保留；不改 data 原型、不直接写库。AsyncLocalStorage 保持并发与嵌套隔离。
+- **W3 runtime preset**：gate 的非注入上下文查找被 Cordis guard 拒绝并吞掉，之后没有服务迟到跟踪。可选注入先装 registry 覆盖再提供政策；使用 `cordis.original` 和 function wrapper 保留调用者上下文、资源归属和卸载恢复。不改变 isolate 字段或关闭未知插件，native off 仍按原行为。
+- **W10 配置页**：共享 panel 渲染通过不证明可寻址。实际管理器使用 `ledger.bundles.has(pkg.name)` 和 `entryKey:pkg.name`，上游 key 为 billion-context，包装包则是 bili-context-patch；由 client patcher 唯一锚点重写，最终 apply/真实 ledger 回归保留旧 key 负向。
+- **W3 重试码**：上游组合层完整覆盖列表，遗漏 0.3 默认 INVALID_TOOL_ARGUMENTS。新生成规则保留来源层全部码并补该项与 MALFORMED_RESPONSE，坏形状拒绝、未来码不丢，用户 profile 显式覆盖仍生效。
+- **IMG-10a 独立 PI**：新 provider 子路径按独立行根 settingsPath 注册，SettingsForms 只投影 volatile 图片字段，没有 provider 身份。通过 configEditor 实际运行插件/schema/provider 证明后预算，不按 ID 猜测；旧 dict、备份/删除/冷恢复和用户后改保护保留。
+
+版本读取 W9 已由第 52 节修复；已安装旧 0.9.1 缺少第 55 节的 lease 修复，也随完整 0.9.2 安装带入。独立编号 SF-09–SF-14 见 SELF-FIXES，逐项真实检查、完整门禁、安装和未覆盖项见 [适配审计](audits/2026-12-14-dsh-030-compat-fixes.md)。宿主门禁保留默认 alpha.4，仅显式精确 `--host-version 0.3.0-rc.1` 执行新增回归，不扩大 W9 官方名单。
+
+## 57. 2026-12-15：自有生命周期与首次迁移遗漏
+
+复查确认六项缺陷均在包装包自有代码，不归责于官方 bili/accelerator。独立 PI 根行扩展误把 `SettingsForms.describe()` 的活动行列表当成完整配置目录：disabled、暂时退场和另一个宿主的未知行被视为删除，导致 SF-14 原预算备份丢失。备份文件虽然使用唯一临时文件与 rename，但整个 read/merge/commit 未互斥，两个进程可正常退出并覆盖彼此的不同记录。修复须同时处理可见性、writer 归属与完整事务锁，不能仅在缺行时无条件恢复或继续删除。
+
+fork shim 原来每个 owner 独立捕获前一个 wrapper。FIFO 销毁时第一个不能覆盖后来 wrapper，最后一个却恢复已经失活的前驱；属性只读导致安装中途失败时，清理 effect 还没登记，前面已安装的包装泄露。共享 owner 与原描述符恢复、安装事务回滚保证任意销毁顺序，并保留第三方后来包装和并发 ALS 隔离。
+
+首次迁移只凭 JS 条件包含 `bili-context-patch` 判定跟随行，误删用户附加条件；现在按历史真实生成式识别。真实 HMR 的 module-comparison 和 pending 都说明运行期尚未完成协调，不能只检查 package-moved 后就 ready；要求包装 entry 生效，保留重试且不自动重启应用。
+
+永久回归、来源区分和最终隔离结果见 [本轮修复记录](audits/2026-12-15-own-lifecycle-fixes.md)，独立编号 SF-15–SF-20 见 SELF-FIXES。固定官方原包的 fallback/viaFallback 错配本轮不改；不得因自有修复通过就宣称整包无已知问题。
+
+## 58. 2026-12-15：官方 fallback 字段错配与会话详情串页（W8 / SF-21）
+
+**来源与后续授权**：固定官方 bili npm `0.1.219` / build `9c4e7d4b4e6df7272387fee4f18ad6fac55d2c8b` 的 `handlePluginStatus` 在当前 conversation 无状态而转取 latest 时返回 `fallback: true`。官方客户端 parser 只读 `viaFallback`，官方 `sessionOurs` 也已经存在，并以 fallback 标记决定是否核对 conversationId。字段错配使另一会话可能被当作当前会话；本 fork 的完整详情 WebView 接入放大为同用户其他会话详情可见。这不是 fork 新增 parser/sessionOurs，也不是第 57 节的自有修复。本轮未查询 latest、未升级 vendor，不声称已核查官方最新主线。
+
+用户已单独授权本地修复，官方等价实现后切换；上一轮「只修自有」审计的 fallback 未修结论保持历史事实，只追加后续引用。
+
+**缺反向索引的后续校正**：主线程执行真实 route 时确认 `resolvedConversationId = conversationIdForSession(latest.id) ?? conversationId`；latest session 无反向 conversation mapping 时，响应可回填请求 host-A，实际 latest 却属于 B。因此单靠 conversationId 相等不能放行 latest fallback，声称同 host 的 fallback 也必须拒绝，缺反向索引不是归属证明；不修改后端 wire。
+
+**本地实现**：在 `scripts/patch-bili-client.mjs` 将 parser 规范化为 `viaFallback = o.fallback === true || o.viaFallback === true`，布尔 true 之外不作 truthy 转换；冲突旗标遵循 OR。最终 guard 为 `hostSessionId === void 0 || status?.ok === true && status.viaFallback !== true && status.conversationId === hostSessionId`：已知 host 一概拒绝 latest fallback，包括声称同 host 的响应，只接受有效、非 fallback、exact conversation 匹配；非 fallback 旗标不代替身份核对。缺失、畸形或其他 conversation 均拒绝，无 host 保留原全局 latest。`framed` 除原条件外要求有效 status 且 `status.sessionId === sessionId`；失败后不可继续显示陈旧 guest，切换/刷新晚到不得重新挂载旧会话。无数据、首包等待、旧代理、外链、获批 lease/初始 inert 文档/导航和释放边界不放宽。
+
+**永久回归**：`scripts/check-upstream-ux.mjs` 串联固定官方真实 route 输出 → 最终客户端真实 parser → 实际 contextPanel 动态渲染，检查 foreign/已知 host fallback guest 0、非 fallback 同 conversation guest 1。追加真实后端无 conversation mapping 回填 host 和声称同 host fallback 拒绝的负向，覆盖 missing/malformed/false/legacy/conflicting flags、缺失/畸形 conversationId、无 host latest、status/sessionId 不一致、会话切换/刷新晚到和失败清理，并保留原等待/无数据/旧代理/外链/lease 用例。补丁门禁须有 exact old migration、最终产物字节幂等、partial/duplicate fail-closed 和同一动态链路的固定旧行为负向；不能以正则命中、手写等价猜测或 already patched 代替实际链路。
+
+**官方替代条件**：锁定官方版本及完整 commit/build 来源，去掉本地块后在最终产物通过同等动态正反及幂等门禁，才切换官方实现；保留 W8、SF-21 编号、来源和 test 映射。不凭版本变化或 anchor 漂移认等价，不删除故障回归。
+
+**执行与验收边界**：版本仍为 0.9.2，仅仓库修复、候选生成与隔离测试，不安装/重启/发布，不提交/推送。实际检查、重复构建标识、正式 profile 指纹与资源清理结果据实记录；真实 UI、长期和断电尚未完整验收。完整后续记录见 [会话 fallback 修复审计](audits/2026-12-15-session-fallback-fix.md)。
+
+## 59. 2026-12-15：已验证支持范围采用精确版本并集（W9，0.9.2）
+
+用户明确将 W9 的支持范围改为「上游公开验证通过的精确版本 ∪ 本定制版本地测试通过的精确版本」。当前仅 `0.2.3-alpha.2`、`0.2.3-alpha.4`、`0.3.0-rc.1`：前两项沿用 dsh.so 对上游 0.1.219 的公开 L5 记录，rc.1 依据本定制版既有本地测试记录。来源和测试覆盖边界见 [MAINTENANCE 第 5 节](MAINTENANCE.md#5-环境与新电脑接手)；不称官方认证，不外推 alpha.3、rc.2、0.3.0 正式版或连续区间。
+
+命中并集不提示；未知或未列入本插件已验证支持范围的版本显示可关闭、非阻断提示，不推定不兼容、不阻拦安装或使用。UI 不额外强调两类来源区别，保留手动说明与证据入口；确认按精确版本和支持清单标识保存，清单变化须重新判定。第 51、52、56 节仅采用上游名单的历史决定被本策略取代，历史审计保持原结论。
+
+默认 host 门禁仍固定 alpha.4，rc.1 仍须显式 `--host-version 0.3.0-rc.1`，产品支持并集不等于维护门禁默认接受范围。版本保持 0.9.2，不创建新版本；本节只登记需求和映射，不代表本轮检查通过或安装完成。用户已授权完成后安装本机 DSH，构建、检查及安装由主线程执行并据实记录，文档子任务不执行这些操作。
