@@ -3,6 +3,7 @@
 // Only Node built-ins, isolated fixtures and VM excerpts; no user app/profile.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -12,6 +13,7 @@ import { uniqueBlockSpan } from "./patch-bili-client.mjs";
 import {
   patchDshCompatibilityRuntime, patchDshVersionLauncher,
   DSH_COMPATIBILITY_RUNTIME_MARKERS, LEGACY_DSH_COMPATIBILITY_RUNTIME_BLOCK,
+  LEGACY_DSH_VERSION_LAUNCHER_EDITS, DSH_VERSION_HEARTBEAT_EDITS,
 } from "./patch-dsh-runtime.mjs";
 
 const defaultDist = url.fileURLToPath(new URL("../vendor/billion-context/dist/", import.meta.url));
@@ -338,28 +340,50 @@ function launcherVm(source, f, options = {}) {
   return { ...api, fakeProcess, resolverCalls };
 }
 
+function legacyLauncher(source) {
+  let legacy = source;
+  for (const [from, to] of DSH_VERSION_HEARTBEAT_EDITS) {
+    assert.equal(count(legacy, to), 1, "exact current heartbeat anchor must be unique");
+    legacy = legacy.replace(to, from);
+  }
+  return legacy;
+}
+
 function assertLauncherPatching(source) {
   const block = markedBlock(source, launcherMarkers);
   assert.equal(patchDshVersionLauncher(source).text, source, "final launcher must be byte-idempotent");
   assert.equal(patchDshVersionLauncher(source).changed, false);
-  const clean = source.replace("\n" + block, "")
-    .replace('body:JSON.stringify({pid,dshRuntimeVersion:__biliReadHostDshVersion()}),signal:AbortSignal.timeout(2e3)', 'body:JSON.stringify({pid}),signal:AbortSignal.timeout(2e3)')
-    .replace('post(JSON.stringify({pid,hb:true,dshRuntimeVersion:__biliReadHostDshVersion()}))', 'post(JSON.stringify({pid,hb:true}))')
-    .replace('const { origin, pid, intervalMs, timeoutMs, dshRuntimeVersion } = workerData;', 'const { origin, pid, intervalMs, timeoutMs } = workerData;')
-    .replace('body: JSON.stringify({ pid, hb: true, dshRuntimeVersion }),', 'body: JSON.stringify({ pid, hb: true }),')
-    .replace('{origin,pid,intervalMs,timeoutMs:OWNER_HEARTBEAT_POST_TIMEOUT_MS,dshRuntimeVersion:__biliReadHostDshVersion()}', '{origin,pid,intervalMs,timeoutMs:OWNER_HEARTBEAT_POST_TIMEOUT_MS}')
-    .replace('env:__biliDshVersionEnv({...stripInheritedLauncherChannels', 'env:{...stripInheritedLauncherChannels')
-    .replace('...codeFingerprint!==void 0?{[SPAWN_FINGERPRINT_ENV]:codeFingerprint}:{}})})', '...codeFingerprint!==void 0?{[SPAWN_FINGERPRINT_ENV]:codeFingerprint}:{}}})');
+  const legacy = legacyLauncher(source);
+  const migrated = patchDshVersionLauncher(legacy);
+  assert.equal(migrated.changed, true, "exact fixed-version worker must migrate");
+  assert.equal(migrated.text, source, "old worker migration reproduces final bytes");
+  let clean = legacy.replace("\n" + block, "");
+  for (const [from, to] of LEGACY_DSH_VERSION_LAUNCHER_EDITS) {
+    assert.equal(count(clean, to), 1, "fixed old launcher anchor must be unique");
+    clean = clean.replace(to, from);
+  }
   const patched = patchDshVersionLauncher(clean);
   assert.equal(patched.changed, true, "clean launcher must patch all send paths");
   assert.equal(patched.text, source, "clean first patch must reproduce final launcher bytes");
   assert.equal(patchDshVersionLauncher(patched.text).text, patched.text);
+  for (const [from, to] of LEGACY_DSH_VERSION_LAUNCHER_EDITS) {
+    for (const broken of [clean.replace(from, to), clean.replace(from, ""), clean + "\n" + from]) {
+      assert.throws(() => patchDshVersionLauncher(broken), /DSH|launcher|patch/i,
+        "partial or duplicate clean launcher input must fail closed");
+    }
+  }
   for (const broken of [
     source.replace(launcherMarkers[1], "// incomplete launcher"),
     source + "\n" + block,
     source.replace(fn(source, "__biliReadHostDshVersion"), "function __biliReadHostDshVersion(){return process.versions.electron}"),
     source.replace('body:JSON.stringify({pid,dshRuntimeVersion:__biliReadHostDshVersion()})', 'body:JSON.stringify({pid})'),
     source.replace('body: JSON.stringify({ pid, hb: true, dshRuntimeVersion }),', 'body: JSON.stringify({ pid, hb: true }),'),
+    ...DSH_VERSION_HEARTBEAT_EDITS.map(([from, to]) => source.replace(to, from)),
+    ...DSH_VERSION_HEARTBEAT_EDITS.map(([, to]) => source + "\n" + to),
+    ...DSH_VERSION_HEARTBEAT_EDITS.map(([from]) => source + "\n" + from),
+    ...DSH_VERSION_HEARTBEAT_EDITS.map(([from]) => legacy + "\n" + from),
+    ...DSH_VERSION_HEARTBEAT_EDITS.map(([from, to]) => legacy.replace(from, to)),
+    legacy.replace('beatWorker.on("message",message=>{if(message==="ack")', 'beatWorker.on("message",message=>{if(message==="changed-ack")'),
   ]) assert.throws(() => patchDshVersionLauncher(broken), /DSH|launcher|patch/i,
     "partial or unknown launcher/send helpers must be rejected");
 }
@@ -371,6 +395,7 @@ function manualClock() {
     setTimeout(callback, ms) { const timer = { callback, ms, unref() {} }; pending.push(timer); return timer; },
     async tick() { assert(pending.length > 0, "actual heartbeat must schedule another retry"); pending.shift().callback(); await flush(); },
     async drain() { while (pending.length) { pending.shift().callback(); await flush(); } },
+    size() { return pending.length; },
   };
 }
 
@@ -491,9 +516,158 @@ async function assertLauncherSendPaths(source, api, version) {
     for (let i = 0; i < 5; i++) await beatClock.tick();
     assert.equal(beats.length, 5, "worker retries after refused, failed and disconnected responses");
     for (const beat of beats) assert.deepEqual(beat, { pid, hb: true, dshRuntimeVersion: version });
-    assert.deepEqual(messages, ["ack"], "only first successful actual worker heartbeat is acknowledged");
+    assert.deepEqual(messages.filter(message => message === "ack"), ["ack"], "only first successful actual worker heartbeat is acknowledged");
+    assert.equal(messages.filter(message => message === "dsh-version").length, 5,
+      "each existing heartbeat asks the ASAR-capable host, including failed attempts");
   } finally { workerStop(); await beatClock.drain(); }
   return requests[0].body;
+}
+
+// Pair the actual host listener and worker source. Message delivery is deferred
+// like worker_threads, so a heartbeat stays independent of a busy host and a
+// fresh host report takes effect by the following beat; no synthetic sender.
+async function assertDynamicWorkerRecovery(source, runtimeSource, f, legacy = false) {
+  const api = launcherVm(source, f);
+  const body = workerSource(source), workerClock = manualClock(), hostClock = manualClock();
+  const workers = new Map(), pending = new Map([["http://127.0.0.1:12345", {}]]);
+  const listeners = new Map(), beats = [], updates = [], acks = [], workerMessages = [];
+  const origin = "http://127.0.0.1:12345", pid = OWNER_PID;
+  const receiver = runtimeVm(runtimeSource, f);
+  const watchers = new Set(), lastSeen = new Map();
+  const acceptedRoute = routeSpan(runtimeSource, "dynamic watcher route", 'if(req.method==="POST"&&req.url==="/__bili/watcher")').block;
+  const accept = runInNewContext("(function(req,res,initialWatcherPid,__biliFixtureBody){" +
+    acceptedRoute.replace("await readBody(req)", "__biliFixtureBody") + "})", {
+    process: receiver.fakeProcess, proxyWatchers: watchers, watcherLastSeen: lastSeen,
+    __biliRememberDshRuntimeVersion: receiver.remember, BodyTooLargeError: class extends Error {},
+  });
+  const compatibility = () => { const res = response(); receiver.send(res, "https://dsh.local"); return res.body.dshRuntimeVersion; };
+  let receive, spawned = 0, terminated = 0, workerData, stopMessages = 0, held = false;
+  let fallbackStops = 0, fallbackStarts = 0;
+  const hostQueue = [];
+  const fakeWorker = {
+    on(event, callback) { listeners.set(event, callback); }, unref() {},
+    postMessage(message) {
+      if (message === "stop") stopMessages++; else updates.push(plain(message));
+      queueMicrotask(() => receive(message));
+    },
+    terminate() { terminated++; },
+  };
+  const launch = runInNewContext(fn(source, "runOwnerHeartbeatWorker") + ";runOwnerHeartbeatWorker", {
+    ownerHeartbeatWorkers: workers, watcherPendingRecovery: pending, OWNER_HEARTBEAT_POST_TIMEOUT_MS: 100,
+    OWNER_HEARTBEAT_WORKER_SOURCE: body, __biliReadHostDshVersion: api.read,
+    setTimeout: hostClock.setTimeout, noteWatcherHeartbeatAck: target => acks.push(target),
+    runOwnerHeartbeatLoop() { fallbackStarts++; return () => { fallbackStops++; }; }, defaultOwnerPost: target => target,
+  });
+  const spawn = (actualBody, data) => {
+    spawned++; assert.equal(actualBody, body); workerData = plain(data);
+    runInNewContext(body, {
+      require(name) {
+        assert.equal(name, "node:worker_threads", "ordinary worker cannot import an ASAR filesystem/resolver");
+        return { workerData, parentPort: {
+          on(event, callback) { assert.equal(event, "message"); receive = callback; },
+          postMessage(message) {
+            workerMessages.push(message);
+            if (held) hostQueue.push(message); else queueMicrotask(() => listeners.get("message")?.(message));
+          },
+        } };
+      },
+      setTimeout: workerClock.setTimeout, AbortSignal: { timeout: () => ({}) },
+      fetch: async (target, options) => {
+        assert.equal(target, origin + "/__bili/watcher");
+        const report = JSON.parse(options.body); beats.push(report);
+        const res = response();
+        accept({ method: "POST", url: "/__bili/watcher" }, res, pid, Buffer.from(options.body));
+        assert.equal(res.status, 200, "actual watcher accepts normal heartbeat and optional unknown report");
+        return { ok: true, status: res.status };
+      },
+    }, { timeout: 1000 });
+    return fakeWorker;
+  };
+  f.virtual.delete(f.manifest);
+  const release = launch(origin, pid, 1, spawn);
+  let releaseShared;
+  try {
+    assert.equal(workerData.dshRuntimeVersion, null, "normal worker starts when host manifest is unavailable");
+    assert.equal(compatibility(), null);
+    await workerClock.tick();
+    f.virtual.set(f.manifest, JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.3.0-rc.1" }));
+    assert.equal(api.read(), "0.3.0-rc.1", "same host can now read its actual ASAR manifest");
+    await workerClock.tick(); await workerClock.tick();
+    if (legacy) {
+      assert.deepEqual(beats.map(beat => beat.dshRuntimeVersion), [null, null, null],
+        "fixed old same worker never recovers its workerData null");
+      assert.equal(compatibility(), null, "client refresh cannot repair the old worker's unknown report");
+      assert.equal(compatibility(), null);
+      assert.equal(updates.length, 0);
+      return;
+    }
+    assert.deepEqual(beats.map(beat => beat.dshRuntimeVersion), [null, null, "0.3.0-rc.1"],
+      "same existing heartbeat requests host re-probe and receives known version on the next beat");
+    assert.equal(compatibility(), "0.3.0-rc.1", "actual watcher route and compatibility endpoint recover without client refresh");
+    assert.equal(updates.at(-1).dshRuntimeVersion, "0.3.0-rc.1");
+    assert.equal(spawned, 1, "recovery must not replace the running worker");
+    assert.deepEqual(acks, [origin], "first success remains the only acknowledgement, unrelated to version recovery");
+    releaseShared = launch(origin, pid, 1, () => { throw new Error("shared worker must not respawn"); });
+    assert.equal(workers.get(origin).refs, 2);
+    releaseShared(); releaseShared(); releaseShared = undefined;
+    assert.equal(workers.get(origin).refs, 1);
+    for (const doc of [null, "{broken-json", JSON.stringify({ name: "not-dsh", version: "0.3.0-rc.1" }),
+      JSON.stringify({ name: "@deepseek-ai/dsh", version: "bogus" })]) {
+      if (doc === null) f.virtual.delete(f.manifest); else f.virtual.set(f.manifest, doc);
+      await workerClock.tick(); await workerClock.tick();
+      assert.equal(updates.at(-1).dshRuntimeVersion, null);
+      assert.equal(beats.at(-1).dshRuntimeVersion, "0.3.0-rc.1", "unknown/bad host read cannot erase confirmed worker version");
+      assert.equal(compatibility(), "0.3.0-rc.1");
+    }
+    for (const value of [null, undefined, "bogus", "1.2.3-01", 123, {}, "0.3.0-rc.1\n"]) {
+      receive({ dshRuntimeVersion: value });
+      await workerClock.tick();
+      assert.equal(beats.at(-1).dshRuntimeVersion, "0.3.0-rc.1", "malformed worker update cannot replace a confirmed version");
+    }
+    held = true;
+    f.virtual.set(f.manifest, JSON.stringify({ name: "@deepseek-ai/dsh", version: OTHER_VERSION }));
+    const beforeBusy = beats.length;
+    await workerClock.tick(); await workerClock.tick();
+    assert.equal(beats.length, beforeBusy + 2, "busy host does not stall independent heartbeats");
+    assert.equal(beats.at(-1).dshRuntimeVersion, "0.3.0-rc.1");
+    held = false;
+    for (const message of hostQueue.splice(0)) listeners.get("message")(message);
+    await workerClock.tick();
+    assert.equal(beats.at(-1).dshRuntimeVersion, OTHER_VERSION, "later valid host report still reaches same worker");
+    assert.equal(compatibility(), null, "two different confirmed versions from one live host retain conflict semantics");
+    receive({ dshRuntimeVersion: "0.3.0-rc.1" }); await workerClock.tick();
+    assert.equal(compatibility(), null, "later report cannot heal a confirmed live conflict");
+    receiver.live.delete(pid);
+    assert.equal(compatibility(), null, "dead host report is removed, not guessed from plugin tree");
+    assert.equal(workerMessages.filter(message => message === "dsh-version").length, beats.length);
+    assert.equal(hostClock.size(), 0, "version recovery creates no host timer");
+    listeners.get("error")(); listeners.get("error")();
+    assert.equal(fallbackStarts, 1, "worker errors preserve single heartbeat-loop fallback");
+  } finally {
+    releaseShared?.(); release(); release();
+    const updateCount = updates.length;
+    listeners.get("message")("dsh-version");
+    assert.equal(updates.length, updateCount, "late version requests after release cannot restart host probing");
+    receive({ dshRuntimeVersion: VERSION });
+    const beatCount = beats.length;
+    await workerClock.drain(); await hostClock.drain();
+    assert.equal(beats.length, beatCount, "stopped worker emits no late heartbeat");
+    assert.equal(spawned, 1); assert.equal(stopMessages, 1); assert.equal(terminated, 1);
+    assert.equal(workers.size, 0); assert.equal(pending.size, 0);
+    assert.equal(fallbackStops, fallbackStarts, "release also stops any existing fallback loop");
+    assert.equal(workerClock.size() + hostClock.size(), 0);
+  }
+}
+
+async function assertWorkerRecoveryRegression(source, runtimeSource, f) {
+  const legacy = legacyLauncher(source);
+  const signature = "var OWNER_HEARTBEAT_WORKER_SOURCE=`", start = legacy.indexOf(signature);
+  const rawWorker = legacy.slice(start, legacy.indexOf("`;", start) + 2);
+  assert.equal(createHash("sha256").update(rawWorker + "\n" + fn(legacy, "runOwnerHeartbeatWorker")).digest("hex"),
+    "fee02c1bd2adc7a9853e39cb246f9d25ea42756cb4461ffd7591f7c2c419ce0d",
+    "negative regression locks exact 1eabd0f worker source and host lifecycle, not a simplified old substitute");
+  await assertDynamicWorkerRecovery(legacy, runtimeSource, f, true);
+  await assertDynamicWorkerRecovery(source, runtimeSource, f);
 }
 
 /** Verify a supplied real host manifest across the shipped sender/receiver bridge. */
@@ -571,7 +745,8 @@ export async function assertDshVersionLauncher(distDir = defaultDist) {
     await assertLauncherSendPaths(source, api, null);
     f.virtual.set(f.manifest, JSON.stringify({ name: "@deepseek-ai/dsh", version: OTHER_VERSION }));
     assert.equal(api.read(), OTHER_VERSION, "host lookup recovers after missing/broken package");
-    return { file, runtimeFile: runtime.file, checks: "host resolver/ASAR, environment, registration retries, spawn, heartbeat loop/worker" };
+    await assertWorkerRecoveryRegression(source, runtimeSource, f);
+    return { file, runtimeFile: runtime.file, checks: "host resolver/ASAR, environment, registration retries, spawn, heartbeat loop/worker, exact old same-worker negative and dynamic recovery/lifecycle" };
   } finally { f.cleanup(); }
 }
 

@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { imageBudgetOps, installImageBudgetDefaults } from "../lib/defaults.js";
-import { checkPiBackupRegressions } from "./fixtures/image-budget-backups.mjs";
+import { checkPiBackupRegressions, checkPiFailedBackupBaseline } from "./fixtures/image-budget-backups.mjs";
 import { fileURLToPath } from "node:url";
 
 let checks = 0;
@@ -953,6 +953,7 @@ try {
   rmSync(home, { recursive: true, force: true });
 }
 
+checks += await checkPiFailedBackupBaseline({ defaults: fileURLToPath(new URL("../lib/defaults.js", import.meta.url)) });
 checks += await checkPiBackupRegressions({ install: installImageBudgetDefaults,
   defaults: fileURLToPath(new URL("../lib/defaults.js", import.meta.url)) });
 console.log("image budget: " + checks + " checks passed");

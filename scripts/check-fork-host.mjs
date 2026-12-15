@@ -13,6 +13,7 @@ import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installForkLineage } from "../lib/fork-lineage.js";
 import { installForkLineage as installBeforeOwnerFix } from "./fixtures/fork-lineage-before-owner-fix.mjs";
+import { installForkLineage as installBeforeInflightFix } from "./fixtures/fork-lineage-before-inflight-fix.mjs";
 
 const pause = () => new Promise((done) => setImmediate(done));
 function scope(services) {
@@ -49,6 +50,7 @@ function ownerEnvironment(methods = ["create", "createFromData"], inherited = fa
     assert.equal(this, sessionController);
     assert.equal(marker, "extra");
     await pause();
+    await request.beforeCreate?.();
     const meta = { isSeeded: true, ...request.meta };
     const value = request.method === "create" ? { meta } : request.persist
       ? services.sessionData.create(meta, marker) : new Data(meta);
@@ -91,6 +93,108 @@ async function sharedOwnerChecks(install, regressed = false) {
     }
   }
   if (!regressed) console.log("  OK shared W5 owners: old/data-only/both, FIFO/LIFO, in-flight owner disposal, persistence, original Data, inherited/own descriptors");
+}
+async function inflightOwnerChecks(install, regressed = false) {
+  for (const methods of [["create"], ["createFromData"], ["create", "createFromData"]]) {
+    for (const inherited of [false, true]) {
+      for (const thirdParty of [false, true]) {
+        for (const lifetime of ["surviving", "all-disposed", "reinstalled"]) {
+          const { services, stored, Data } = ownerEnvironment(methods, inherited);
+          const { agents, sessionController, sessionData } = services;
+          const targets = [...methods.map((method) => [agents, method]), [sessionController, "fork"], [sessionData, "create"]];
+          const originals = targets.map(([target, name]) => Object.getOwnPropertyDescriptor(target, name));
+          const owners = [scope(services), scope(services)];
+          const gates = [];
+          const pending = [];
+          const requests = [];
+          let externalCalls = 0;
+          let outsiders;
+          let results;
+          try {
+            install(owners[0].ctx);
+            // The asynchronous create has not started. Only A existed when each
+            // fork entered ALS; wait for an explicit barrier, not a timing guess.
+            for (const method of methods) {
+              for (const persist of [false, true]) {
+                const entered = Promise.withResolvers();
+                const gate = Promise.withResolvers();
+                gates.push(gate);
+                const request = { sessionId: method + "-" + persist, method, persist, beforeCreate() {
+                  entered.resolve();
+                  return gate.promise;
+                } };
+                requests.push(request);
+                pending.push(sessionController.fork(request, "extra"));
+                await entered.promise;
+              }
+            }
+            if (thirdParty) {
+              outsiders = targets.map(([target, name]) => {
+                const captured = target[name];
+                return target[name] = function (...args) {
+                  assert.equal(this, target);
+                  externalCalls++;
+                  return captured.apply(this, args);
+                };
+              });
+            }
+            install(owners[1].ctx);
+            await owners[0].dispose();
+            // Prove B is live and a fresh fork works before resuming A's forks.
+            for (const method of methods) {
+              const fresh = await sessionController.fork({ sessionId: "fresh-" + method, method, persist: true }, "extra");
+              assert.equal((fresh.meta ?? fresh.header).parentSession, "fresh-" + method);
+            }
+            if (lifetime !== "surviving") {
+              await owners[1].dispose();
+              targets.forEach(([target, name], index) => {
+                if (thirdParty) assert.equal(target[name], outsiders[index], "last owner must preserve third-party wrappers");
+                else assert.deepEqual(Object.getOwnPropertyDescriptor(target, name), originals[index]);
+              });
+              if (lifetime === "reinstalled") {
+                const next = scope(services);
+                owners.push(next);
+                install(next.ctx);
+                const fresh = await sessionController.fork({ sessionId: "new-lifetime", method: methods[0] }, "extra");
+                assert.equal((fresh.meta ?? fresh.header).parentSession, "new-lifetime");
+              }
+            }
+            gates.forEach((gate) => gate.resolve());
+            results = await Promise.all(pending);
+            for (let index = 0; index < results.length; index++) {
+              const result = results[index];
+              const request = requests[index];
+              const meta = result.meta ?? result.header;
+              assert.equal(meta.isSeeded, true);
+              if (request.method === "createFromData") {
+                assert.equal(result instanceof Data, true);
+                assert.equal(typeof result.snapshotEvents, "function");
+                assert.equal(Object.isFrozen(result.header), true);
+                if (request.persist) {
+                  assert.equal(stored.includes(result.header), true, "parent must be injected before persistence, not only at the registry");
+                }
+              }
+            }
+          } finally {
+            gates.forEach((gate) => gate.resolve());
+            await Promise.allSettled(pending);
+            for (const owner of owners.toReversed()) await owner.dispose();
+          }
+          targets.forEach(([target, name], index) => {
+            if (thirdParty) assert.equal(target[name], outsiders[index]);
+            else assert.deepEqual(Object.getOwnPropertyDescriptor(target, name), originals[index]);
+          });
+          if (thirdParty) assert(externalCalls > 0);
+          const expected = requests.map((request) => lifetime === "surviving" && !regressed ? request.sessionId : undefined);
+          assert.deepEqual(results.map((result) => (result.meta ?? result.header).parentSession), expected,
+            "forks started under A must survive a late B; final disposal must stop injection and prevent resurrection");
+        }
+      }
+    }
+  }
+  console.log(regressed
+    ? "  OK frozen 1eabd0f negative control: late B survives with working fresh forks, but A's seeded in-flight forks lose parentSession"
+    : "  OK in-flight W5 handoff: late B, concurrent old/data-only/both creation, pre-storage parent, original Data/this/args, third-party wrappers, own/inherited descriptors, last-owner stop and no resurrection");
 }
 async function partialInstallChecks(install) {
   for (const readonly of ["createFromData", "fork", "data", "data-effect"]) {
@@ -347,10 +451,13 @@ await unitChecks();
 await assert.rejects(sharedOwnerChecks(installBeforeOwnerFix, true), /all owners must restore/);
 await assert.rejects(partialInstallChecks(installBeforeOwnerFix), /leaked registry wrapper/);
 console.log("  OK old implementation negative controls reproduce FIFO wrapper restoration and read-only partial-install leak");
+await inflightOwnerChecks(installBeforeInflightFix, true);
+await inflightOwnerChecks(installForkLineage);
 await sharedOwnerChecks(installForkLineage);
 await partialInstallChecks(installForkLineage);
 await serviceAndThirdPartyChecks();
-if (!process.argv.includes("--unit-only")) await hostChecks();
+if (process.argv.includes("--unit-only")) console.log("unit-only fork checks passed (host checks NOT RUN)");
+else await hostChecks();
 
 async function hostChecks() {
   const index = process.argv.indexOf("--host-modules");

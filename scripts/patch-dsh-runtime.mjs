@@ -158,7 +158,8 @@ function __biliDshVersionEnv(env) {
   return next;
 }
 // <bili-dsh-version-launcher end>`;
-const launcherEdits = [
+// Freeze the shipped 1eabd0f send paths for exact migration and the negative regression.
+export const LEGACY_DSH_VERSION_LAUNCHER_EDITS = [
   ['body:JSON.stringify({pid}),signal:AbortSignal.timeout(2e3)', 'body:JSON.stringify({pid,dshRuntimeVersion:__biliReadHostDshVersion()}),signal:AbortSignal.timeout(2e3)'],
   ['post(JSON.stringify({pid,hb:true}))', 'post(JSON.stringify({pid,hb:true,dshRuntimeVersion:__biliReadHostDshVersion()}))'],
   ['const { origin, pid, intervalMs, timeoutMs } = workerData;', 'const { origin, pid, intervalMs, timeoutMs, dshRuntimeVersion } = workerData;'],
@@ -167,18 +168,46 @@ const launcherEdits = [
   ['env:{...stripInheritedLauncherChannels', 'env:__biliDshVersionEnv({...stripInheritedLauncherChannels'],
   ['...codeFingerprint!==void 0?{[SPAWN_FINGERPRINT_ENV]:codeFingerprint}:{}}})', '...codeFingerprint!==void 0?{[SPAWN_FINGERPRINT_ENV]:codeFingerprint}:{}})})'],
 ];
+// The worker never reads the host's ASAR. Its existing beat asks the host for
+// a fresh report without waiting for the host event loop or adding any timer.
+export const DSH_VERSION_HEARTBEAT_EDITS = [
+  ['const { origin, pid, intervalMs, timeoutMs, dshRuntimeVersion } = workerData;',
+    'const { origin, pid, intervalMs, timeoutMs } = workerData;\nlet dshRuntimeVersion = workerData.dshRuntimeVersion;\n' + validVersion.replaceAll("\\", "\\\\")],
+  ['parentPort.on("message", (m) => { if (m === "stop") stopped = true; });',
+    'parentPort.on("message", (m) => { if (m === "stop") stopped = true; else if (!stopped) { const version = __biliValidDshVersion(m?.dshRuntimeVersion); if (version !== null) dshRuntimeVersion = version; } });'],
+  ['        try {\n            const res = await fetch(origin + "/__bili/watcher", {',
+    '        try {\n            parentPort.postMessage("dsh-version");\n            const res = await fetch(origin + "/__bili/watcher", {'],
+  ['beatWorker.on("message",message=>{if(message==="ack")noteWatcherHeartbeatAck(origin);beatWorker.unref()});',
+    'beatWorker.on("message",message=>{if(!stopped&&message==="dsh-version"){try{beatWorker.postMessage({dshRuntimeVersion:__biliReadHostDshVersion()})}catch{}}if(message==="ack")noteWatcherHeartbeatAck(origin);beatWorker.unref()});'],
+];
+const hasEdits = (source, edits) => edits.every(([, patched]) => count(source, patched) === 1);
 export function patchDshVersionLauncher(source) {
   const begin = "// <bili-dsh-version-launcher begin>", end = "// <bili-dsh-version-launcher end>";
   if (count(source, begin) || count(source, end)) {
     if (count(source, begin) !== 1 || count(source, end) !== 1 ||
-        source.slice(source.indexOf(begin), source.indexOf(end) + end.length) !== DSH_VERSION_LAUNCHER_BLOCK ||
-        !launcherEdits.every(([, patched]) => count(source, patched) === 1)) {
+        source.slice(source.indexOf(begin), source.indexOf(end) + end.length) !== DSH_VERSION_LAUNCHER_BLOCK) {
       throw new Error("DSH version launcher: partial or changed patch");
     }
-    return { text: source, changed: false };
+    const currentEdits = LEGACY_DSH_VERSION_LAUNCHER_EDITS.map(([from, to]) =>
+      [from, DSH_VERSION_HEARTBEAT_EDITS.find(([old]) => old === to)?.[1] ?? to]);
+    if (hasEdits(source, currentEdits) && hasEdits(source, DSH_VERSION_HEARTBEAT_EDITS) &&
+        DSH_VERSION_HEARTBEAT_EDITS.every(([old]) => count(source, old) === 0)) {
+      return { text: source, changed: false };
+    }
+    if (!hasEdits(source, LEGACY_DSH_VERSION_LAUNCHER_EDITS) ||
+        !DSH_VERSION_HEARTBEAT_EDITS.every(([old, patched]) => count(source, old) === 1 && count(source, patched) === 0)) {
+      throw new Error("DSH version launcher: partial or changed heartbeat patch");
+    }
+    let text = source;
+    for (const [from, to] of DSH_VERSION_HEARTBEAT_EDITS) text = replaceOnce(text, from, to, "DSH version heartbeat migration");
+    return { text, changed: true };
   }
-  if (source.includes("__biliReadHostDshVersion")) throw new Error("DSH version launcher: partial patch");
+  if (source.includes("__biliReadHostDshVersion") || source.includes('postMessage("dsh-version")')) {
+    throw new Error("DSH version launcher: partial patch");
+  }
   let text = replaceOnce(source, requireAnchor, requireAnchor + "\n" + DSH_VERSION_LAUNCHER_BLOCK, "DSH version launcher");
-  for (const [from, to] of launcherEdits) text = replaceOnce(text, from, to, "DSH version launcher");
+  for (const [from, to] of [...LEGACY_DSH_VERSION_LAUNCHER_EDITS, ...DSH_VERSION_HEARTBEAT_EDITS]) {
+    text = replaceOnce(text, from, to, "DSH version launcher");
+  }
   return { text, changed: true };
 }

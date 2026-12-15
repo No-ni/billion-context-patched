@@ -89,3 +89,16 @@
 提交前摘要已向用户展示，提交文案采用中文。发布保持已准备并本机安装的 0.9.2，不为准备脚本反向降版或人为升级；将 Unreleased 的已完成变化归入 0.9.2，顶部保留空 Unreleased，日期以实际发布准备为准。GitHub Actions 增加固定 alpha.4 / rc.1 host matrix，分别显式核对精确版本，rc.1 运行全部 6 个宿主入口；YAML 解析与本地文档/元数据门禁通过，CI 结果须以实际终态为准。
 
 发布条款核对：W9 为有用户依据的支持策略变更；W5、I3、IMG-10a 与 W8/SF-21 为已记录修复；W3/W10 和 W9 runtime 为此前 0.3 适配，W6 保持 0.9.2 构建标识，I2/I5 保留候选验收与资源清理。R1、B1–B33、W1/W2/W4/W7、I1/I4、IMG-01–IMG-09/IMG-11–IMG-13（含删除项）及 PCK-01–PCK-05 已核对，无新增行为变化：未升级 vendor 基线，未改压缩、缓存钥匙默认、快照/存储和图片还原/413 兜底；相关历史回归全部保留。功能分支 CI、main/tag 与 Release 附件的实际结果将在完成后补记，不以触发流程冒充发布完成。
+
+### 首次提交与未通过门禁
+
+提交 `1eabd0f`（“发布 0.9.2：适配 DSH 0.3 并完善兼容支持范围”）已推送自己的 `origin/fix/dsh-runtime-version`，未创建 PR。首轮 [CI 49458591822](https://github.com/No-ni/billion-context-patched/actions/runs/49458591822) 的 Linux Node 22/24、macOS Node 24、alpha.4 与 rc.1 两个真实 npm host 全部成功；Windows Node 24 在 `check-wrapper.mjs:417` 的重复候选构建超出 45 秒，报 `spawnSync ... ETIMEDOUT`。因此该轮不算通过，没有合入 main、打标签或发版。Windows fixture 硬编码 `/tmp` 的问题在首次提交前已修正，实际失败为后续独立超时，不混记原因。
+
+并行只读运行复核另外定向复现三项自有缺陷，登记 SF-22–SF-24，分配独立修复及永久回归：PI 已有备份后用户改值、新备份写失败导致卸载恢复旧值；在途 fork 开始后新增 owner、销毁原 owner 导致父上下文丢失；正常 heartbeat worker 首次版本未知后始终发送固定 null。发布保留暂停，完成修复与新一轮全量/CI 后再交付，不把前轮门禁或已安装构建冒称包含这些修复。
+
+### 发布前补全的局部证据
+
+- SF-23：固定 `1eabd0f` 的旧 fork shim 作为独立 fixture（除来源注释外逐字节一致），证明 B 新调用正常而 A 在途调用丢父字段；新增明确异步屏障的正向在修复前失败。controller 的连续 owner 生命周期共享 ALS，末 owner 销毁才 disable/delete，重装不复活旧在途上下文。`check-fork-host.mjs --unit-only` 通过，覆盖双创建入口、own/inherited descriptor、第三方包装、surviving/all-disposed/reinstalled 等 36 组时序组合；该子任务没有真实 host 验收。
+- SF-24：既有 worker heartbeat 请求宿主新版本，宿主读取 ASAR manifest 后回传，worker 只接受合法版本，不添加 timer、不阻塞心跳。同一固定旧 worker 的 null→rc.1 保持 `[null,null,null]`，修后同 worker 为 `[null,null,"0.3.0-rc.1"]`，经实际 watcher route 与 compatibility endpoint 恢复；坏值、忙宿主、存活冲突/死亡清理和 stop/晚到消息不放宽。`check-dsh-runtime.mjs`、旧补丁精确迁移/partial fail-closed 和两次字节幂等通过。
+- SF-22：失败提交保留所依据的磁盘字段证明，只有旧记录仍一致才合并 pending 最新恢复基线，其他 owner 已提交的新记录优先，不改变备份文件格式。固定 `1eabd0f` 负向复现实际恢复 `180000` 而非用户最新 `170000`。新增 dict/独立根行 × write/rename 失败的 24 个永久回归，覆盖直接卸载、无操作重试、重复失败、用户清除字段/后续修改与其他 owner 介入；修后 image-budget 共 66 项全部通过，含旧多 owner/跨 profile/真实 worker 回归。
+- Windows 的 installer 子检查上限调整为 120 秒，其他平台仍为 45 秒；不减少候选检查或改变外层限时，须由新 CI 证实通过。三个修复分工均终态并清理专属临时资源，主线程 `node scripts/install.mjs --build`、文档/版本门禁及 diff 检查通过；本轮新全量离线与多平台/双 host 的最终结果仍待执行。

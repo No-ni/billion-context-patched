@@ -17,6 +17,9 @@ import { hasPublishedUpdate } from "../lib/version.js";
 import { assertUpstreamUx } from "./check-upstream-ux.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
+// Each install runs the complete candidate checks; Windows runner I/O can exceed
+// 45 seconds even when the same candidate already passed its first build.
+const INSTALL_TIMEOUT = process.platform === "win32" ? 120000 : 45000;
 
 // Exercise the actual split linker with both host path conventions. Existing
 // imports must be extended, not duplicated, when a helper gains a new consumer.
@@ -346,7 +349,7 @@ try {
     return root;
   };
   const install = (root, extra = []) => execFileSync(process.execPath, [join(repo, "scripts/install.mjs"), "--profile", root, ...extra],
-    { timeout: 45000, stdio: "pipe", env: process.env });
+    { timeout: INSTALL_TIMEOUT, stdio: "pipe", env: process.env });
   const root = makeProfile("existing", [
     "- id: model-request-accelerator",
     "  config: {providers: {'renamed relay': {minBytes: 777}}, timing: false}",
@@ -408,14 +411,14 @@ try {
 
   const output = join(fixture, "output");
   execFileSync(process.execPath, [join(repo, "scripts/install.mjs"), "--build", "--out", output],
-    { timeout: 45000, stdio: "pipe" });
+    { timeout: INSTALL_TIMEOUT, stdio: "pipe" });
   const built = JSON.parse(readFileSync(join(output, "package.json")));
   assert.equal(built.version, JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).version);
   assert.match(built.patchBuild.id, /^[a-f0-9]{64}$/);
   for (const file of ["lib/index.js", "lib/upstream.js", "lib/defaults.js", "lib/client.js", "vendor/yaml/LICENSE", "vendor/zod/index.js", "dsh.bundle.patch.yml"]) assert(existsSync(join(output, file)));
   await assertUpstreamUx(join(output, "vendor/billion-context/dist/index.js"), join(output, "lib/client.js"), join(output, "vendor/billion-context/dist/agent/dsh-native.js"));
   execFileSync(process.execPath, [join(repo, "scripts/install.mjs"), "--build", "--out", output],
-    { timeout: 45000, stdio: "pipe" });
+    { timeout: INSTALL_TIMEOUT, stdio: "pipe" });
   assert.deepEqual(JSON.parse(readFileSync(join(output, "package.json"))).patchBuild, built.patchBuild);
   console.log("  OK --build --out: complete package, stable same-version build metadata");
 

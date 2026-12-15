@@ -156,11 +156,13 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 
 命中该精确并集不显示版本提示；未知或未列入本插件已验证支持范围的版本显示“尚未验证/无法确认，不代表不兼容”的可关闭、非阻断提示，不拦截安装、启动或使用。UI 统一表达本插件已验证支持范围，不额外强调两类来源区别；来源与覆盖边界留在本维护记录。不外推 `0.2.3-alpha.3`、`0.3.0-rc.2`、`0.3.0` 正式版或连续区间。本次文档更新只登记策略和验收映射，不声称新增检查通过或安装完成。
 
-W9 由 native 所在宿主从实际入口解析并只读检查 `@deepseek-ai/dsh/package.json`，经子进程环境与既有 watcher 注册/心跳传给代理状态服务旁的只读 compatibility endpoint；CLI 保留有限本地查找降级。首次读取失败可恢复，存活宿主版本冲突时为未知，死亡宿主报告清除；不用 User-Agent、Electron 版本或产品版本猜测。用户确认按精确 DSH 版本与支持清单标识记住，清单变化须使旧确认失效并重新判定。
+W9 由 native 所在宿主从实际入口解析并只读检查 `@deepseek-ai/dsh/package.json`，经子进程环境与既有 watcher 注册/心跳传给代理状态服务旁的只读 compatibility endpoint；CLI 保留有限本地查找降级。首次读取失败可恢复，存活宿主版本冲突时为未知，死亡宿主报告清除；不用 User-Agent、Electron 版本或产品版本猜测。用户确认按精确 DSH 版本与支持清单标识记住，清单变化须使旧确认失效并重新判定。SF-24 要求正常 heartbeat worker 同实例的首次未知可恢复：宿主重新读取真实 manifest 并更新 worker 报告，不依赖普通 Node worker 读取 ASAR；由 `check-dsh-runtime.mjs` 保留动态恢复、坏值保护和原生命周期回归。
 
 本插件根 `package.json#engines` 要求 Node `^22.19.0 || >=24.0.0`。支持并集变化不扩大维护命令的默认接受范围：`check-all.mjs --host` 默认精确基线仍为 `0.2.3-alpha.4`；仅显式 `--host-version 0.3.0-rc.1` 接受该精确样本，并追加 fork、preset、PI 独立预算、配置槽/重试码的真实宿主模块回归。未指定参数不会自动接受 rc.1 或其他版本；alpha.2 属于产品支持并集也不意味着默认 host 门禁接受它。0.3 的既有实际结果与未覆盖边界见 [适配审计](audits/2026-12-14-dsh-030-compat-fixes.md) 及上表后续记录。默认 host 门禁固定验证 `@deepseek-ai/dsh@0.2.3-alpha.4` 与 Cordis `~4.2.0-alpha.3`（既有审计实际解析为 `4.2.0`），这是维护基线，不是支持并集的最高版本或连续范围声明，也不称官方认证。门禁必须固定精确版本，不能跟随会漂移的 npm `latest`；新增本地支持点前须明确精确版本、完成相应测试并记录覆盖边界，再同步 SPEC、提示清单和检查映射。GitHub Actions 的 host matrix 固定 `0.2.3-alpha.4` 与 `0.3.0-rc.1`，逐项显式传入 `--host-version`，后者执行全部 6 个宿主入口；默认命令仍保持 alpha.4。真实 DSH UI/整机行为仍需另行验收。
 
 `check-all.mjs --host` 的版本检查只保护维护者误用旧缓存或错误宿主模块，服务于审计和 CI，不参与插件商店安装或 `scripts/install.mjs` 的普通安装路径。
+
+0.9.2 发布前补充 SF-22 / SF-23 永久回归：`check-image-budget.mjs` 验证已有备份、用户后改与失败提交后的最新恢复基线；`check-fork-host.mjs` 验证在途 fork 开始后新增 owner、销毁原 owner 的交接，以及末 owner 停止注入。实现与本轮实际结果见 [发布复核记录](audits/2026-12-13-upstream-driven-compat-warning.md)。`check-wrapper.mjs` 的 Windows installer 子检查有界上限为 120 秒，其他平台仍为 45 秒，候选检查和外层门禁不减少。
 
 首次接手：
 
