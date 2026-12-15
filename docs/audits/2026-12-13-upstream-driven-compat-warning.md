@@ -88,7 +88,7 @@
 
 提交前摘要已向用户展示，提交文案采用中文。发布保持已准备并本机安装的 0.9.2，不为准备脚本反向降版或人为升级；将 Unreleased 的已完成变化归入 0.9.2，顶部保留空 Unreleased，日期以实际发布准备为准。GitHub Actions 增加固定 alpha.4 / rc.1 host matrix，分别显式核对精确版本，rc.1 运行全部 6 个宿主入口；YAML 解析与本地文档/元数据门禁通过，CI 结果须以实际终态为准。
 
-发布条款核对：W9 为有用户依据的支持策略变更；W5、I3、IMG-10a 与 W8/SF-21 为已记录修复；W3/W10 和 W9 runtime 为此前 0.3 适配，W6 保持 0.9.2 构建标识，I2/I5 保留候选验收与资源清理。R1、B1–B33、W1/W2/W4/W7、I1/I4、IMG-01–IMG-09/IMG-11–IMG-13（含删除项）及 PCK-01–PCK-05 已核对，无新增行为变化：未升级 vendor 基线，未改压缩、缓存钥匙默认、快照/存储和图片还原/413 兜底；相关历史回归全部保留。功能分支 CI、main/tag 与 Release 附件的实际结果将在完成后补记，不以触发流程冒充发布完成。
+发布条款核对：W9 为有用户依据的支持策略变更；W5、I3、IMG-10a 与 W8/SF-21 为已记录修复；W3/W10 和 W9 runtime 为此前 0.3 适配，W6 保持 0.9.2 构建标识，I2/I5 保留候选验收与资源清理。R1、B1–B33、W1/W2/W4/W7、I1/I4、IMG-01–IMG-09/IMG-11–IMG-13（含删除项）及 PCK-01–PCK-05 已核对，无新增行为变化：未升级 vendor 基线，未改压缩、缓存钥匙默认、快照/存储和图片还原/413 兜底；相关历史回归全部保留。功能分支 CI、main/tag 与 Release 附件的实际结果见下方「最终交付证据」；均以实际终态和下载核验为准。
 
 ### 首次提交与未通过门禁
 
@@ -101,4 +101,14 @@
 - SF-23：固定 `1eabd0f` 的旧 fork shim 作为独立 fixture（除来源注释外逐字节一致），证明 B 新调用正常而 A 在途调用丢父字段；新增明确异步屏障的正向在修复前失败。controller 的连续 owner 生命周期共享 ALS，末 owner 销毁才 disable/delete，重装不复活旧在途上下文。`check-fork-host.mjs --unit-only` 通过，覆盖双创建入口、own/inherited descriptor、第三方包装、surviving/all-disposed/reinstalled 等 36 组时序组合；该子任务没有真实 host 验收。
 - SF-24：既有 worker heartbeat 请求宿主新版本，宿主读取 ASAR manifest 后回传，worker 只接受合法版本，不添加 timer、不阻塞心跳。同一固定旧 worker 的 null→rc.1 保持 `[null,null,null]`，修后同 worker 为 `[null,null,"0.3.0-rc.1"]`，经实际 watcher route 与 compatibility endpoint 恢复；坏值、忙宿主、存活冲突/死亡清理和 stop/晚到消息不放宽。`check-dsh-runtime.mjs`、旧补丁精确迁移/partial fail-closed 和两次字节幂等通过。
 - SF-22：失败提交保留所依据的磁盘字段证明，只有旧记录仍一致才合并 pending 最新恢复基线，其他 owner 已提交的新记录优先，不改变备份文件格式。固定 `1eabd0f` 负向复现实际恢复 `180000` 而非用户最新 `170000`。新增 dict/独立根行 × write/rename 失败的 24 个永久回归，覆盖直接卸载、无操作重试、重复失败、用户清除字段/后续修改与其他 owner 介入；修后 image-budget 共 66 项全部通过，含旧多 owner/跨 profile/真实 worker 回归。
-- Windows 的 installer 子检查上限调整为 120 秒，其他平台仍为 45 秒；不减少候选检查或改变外层限时，须由新 CI 证实通过。三个修复分工均终态并清理专属临时资源，主线程 `node scripts/install.mjs --build`、文档/版本门禁及 diff 检查通过；本轮新全量离线与多平台/双 host 的最终结果仍待执行。
+- Windows 的 installer 子检查上限调整为 120 秒，其他平台仍为 45 秒；不减少候选检查或改变外层限时，由新 CI 证实通过。三个修复分工均终态并清理专属临时资源，主线程 `node scripts/install.mjs --build`、文档/版本门禁及 diff 检查通过。
+
+### 最终交付证据
+
+- 补充修复提交 `8edb89e`（“补全 0.9.2 发布前生命周期与恢复回归”）推送到自己的功能分支。主线程隔离环境下的 `node scripts/check-all.mjs --offline` 23 个入口全部通过，mock E2E 46 项通过、skipped=0，gateway HTTP=117 / WS=5；与修复后最终候选及提交内容一致。
+- [功能分支 CI 49465111306](https://github.com/No-ni/billion-context-patched/actions/runs/49465111306) 的 6 个任务全部成功：Linux Node 22/24、Windows Node 24、macOS Node 24 的最终构建一致性/offline，以及 npm 安装的 alpha.4、rc.1 两个真实宿主模块检查（rc.1 含追加 6 个入口）。
+- fetch 后 `origin/main` 仍为 `fd5df9d`，快进到 `8edb89e`，与功能分支同一已检查提交；[main CI 49465991492](https://github.com/No-ni/billion-context-patched/actions/runs/49465991492) 的 6 个任务全部成功。轻量标签 `v0.9.2` 解引用为 `8edb89e`，与 main HEAD 一致。
+- [发布工作流 49465991667](https://github.com/No-ni/billion-context-patched/actions/runs/49465991667) 成功完成标签/元数据核对、重建一致性、offline、ZIP/TGZ/SHA256SUMS 生成、草稿附件上传复核及公开。GitHub Release：<https://github.com/No-ni/billion-context-patched/releases/tag/v0.9.2>，`isDraft=false`、`isPrerelease=false`、发布时间 `2026-12-15T04:53:40Z`，中文正文与标签 CHANGELOG 版本节一致。
+- 从公开 Release 重新下载的附件通过 `SHA256SUMS`：`bili-context-patch-0.9.2.zip` 为 `2a1d7760939de8d646e534eed8d2463f88b3d343b6a7a9e70c8f5b1396c89d0f`，`bili-context-patch.tgz` 为 `a0119d311cc59db6b3ba5da1371a64ddc244c65e52ed9471e1708a876c662034`。独立核验 ZIP 与 TGZ 均含 397 个文件，路径前缀分别为 `bili-context-patch/`、`package/`，每个文件字节与 `v0.9.2` 标签归档一致；TGZ manifest 为 `bili-context-patch@0.9.2`、`patchBuild` 为 `0d07a2603f5134e29920e054f54b4b76a0c8db1ba17cded86e269befc12f2b0b`（createdAt `2026-12-15T04:25:17.730Z`）。
+- 最终结果与用户在本机已安装的 0.9.2 构建不是同一构建标识：本次发版补入 SF-22–SF-24 和 Windows 门禁调整；发布授权不重新安装或重启用户 DSH、不停止用户原有进程、不提交上游 PR。审计补记以纯文档提交追加到 main，不改 v0.9.2 标签或公开附件。
+- 测试用临时目录、下载附件、隔离环境、日志与辅助脚本在本轮结束后清理；不把自动检查、真实宿主模块或发布成功当作真实 Electron UI、模型请求、长期运行与断电恢复验收。
