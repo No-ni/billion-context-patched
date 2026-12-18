@@ -331,6 +331,17 @@ const forkTimes=runInNewContext(
    refToIndex:ref=>/^m\d+$/.test(ref)?Number(ref.slice(1)):null}
 );
 const timestampInput=(state,messages)=>({state,messages});
+check("shown timestamps survive raw replay below the initial high-water mark",()=>{
+  const state={messageRefs:{byRaw:{first:"m00001"}},timestampsHighWaterRefSeq:5};
+  const first=forkTimes.node(true).run(timestampInput(state,[{...msg("first"),ts:1000}]));
+  assert.equal(first.messages[0].ts,1000);
+  const replay=forkTimes.node(true).run(timestampInput(first.state,[{...msg("first"),ts:2000}]));
+  assert.equal(replay.messages[0].ts,1000,"a later converter clock must preserve the time already shown");
+  const bare=forkTimes.node(true).run(timestampInput(replay.state,[msg("first")]));
+  assert.equal(bare.messages[0].ts,1000,"bare replay must preserve the same proven time");
+  const unproven=forkTimes.node(true).run(timestampInput({...state,tsStamps:{first:1000}},[msg("first")]));
+  assert.equal(unproven.messages[0].ts,undefined,"a stored but unshown old time remains hidden");
+});
 check("new fork messages get the child clock even in the reserved parent namespace",()=>{
   const parent={state:{messageRefs:{byRaw:{a:"m00001",c:"m00003",future:"m00004"}},tsStamps:{a:10,c:30},timestampsHighWaterRefSeq:0}};
   const child={state:{messageRefs:structuredClone(parent.state.messageRefs),timestampsHighWaterRefSeq:0}};

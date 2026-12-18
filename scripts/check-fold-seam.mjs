@@ -559,6 +559,10 @@ async function checkReasoningReplay() {
     ? await send(turns[1], { reasoning_effort: "max" })
     : await send(turns[1], { biliMsgIds: switchIds(turns[1]), reasoning_effort: "max" }, { "x-bili-pf-count": String(turns[0].length) });
   const twoHeaders = incidentArchive ? {} : { "x-bili-pf-count": String(turns[1].length) };
+  // Bare converter messages carry a fresh clock on each request. Cross a
+  // displayed-second boundary so a lost first-display proof cannot pass by
+  // coincidence; the complete wire prefix still has to match byte for byte.
+  if (!incidentArchive) await pause(1100);
   const two = incidentArchive
     ? await send(turns[2], { reasoning_effort: "max" })
     : await send(turns[2], { biliMsgIds: switchIds(turns[2]), reasoning_effort: "max" }, twoHeaders);

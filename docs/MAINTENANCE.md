@@ -30,7 +30,7 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 m
 | B4 | 步骤 4，最终函数体由步骤 10 提供 | `check-views.mjs`；B2/B3 联动需真机 |
 | B5 | 步骤 5；`__biliDumpBody` | 标记控制的实际写盘需人工验证 |
 | B6 | 步骤 6；`__biliForkPck` | `check-views.mjs`；实际盖钥匙与缓存命中需真实网关 |
-| B7 | 步骤 7；`patches/fork-timestamps.block.js`、真实 stamping node、sync/fold clone 与存储字段白名单 | `check-views.mjs` 的多轮裸输入、父高水位、首见、开关、孙 fork、克隆与 JSON/KV 持久化；native 身份用 mock E2E，DSH 页面标签需人工 |
+| B7 | 步骤 7；`patches/fork-timestamps.block.js`、真实 stamping node、sync/fold clone 与存储字段白名单 | `check-views.mjs` 的多轮裸输入、父高水位、首见、开关、孙 fork、克隆与 JSON/KV 持久化，另固定时钟检查初始高水位内已显示时间及未显示旧值；`check-fold-seam.mjs` 跨秒核对完整 reasoning replay 前缀；native 身份用 mock E2E，DSH 页面标签需人工 |
 | B8 | 步骤 8，最终函数体由步骤 10 提供；sticky 成功后重新登记 pin | `check-views.mjs` 连续多轮推进、单轮上限及推进后编辑/摘要变化拒绝；真实存储降级需集成验证 |
 | B9 | 步骤 9；`loadTranscriptBase` | `check-views.mjs` 最新/老块/单块与缺行拒绝 |
 | B10 | 步骤 10 与 10b；`patches/view-safety.block.js`、两种拼接点、摘要占位去重与共享 identitySig 的 toolCallId | `check-views.mjs` 覆盖实际签名、连续相同工具结果、完整前缀、摘要生命周期状态指纹、尾部覆盖、同 ID 摘要去重、两轮拼接视图前缀与 WS/增量路径。`check-fold-seam.mjs` 通过真实代理和回环网关比较读到同 ID 摘要行前后的 OpenAI Chat 消息字节，并检查旧工具对和摘要位置。`check-fold-matrix.mjs` 覆盖 fold 后两轮、fastpath、fork、流式中断、重启、重复摘要位置、多块与退役、纯追加/编辑（候选须全绿，0.8.2 须核心场景失败）。`check-incident-replay.mjs` 用本机原库与宿主会话一比一重放事故三次请求（本地核验，不进入离线门禁）。`check-e2e-mock.mjs` 校验 retire/restore/rewrite 后的实际出站。真实缓存命中需真机 |

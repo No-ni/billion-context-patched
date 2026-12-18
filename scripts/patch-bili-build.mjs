@@ -328,6 +328,17 @@ if (text.includes(PKC_MARK)) {
 // 7. Explicit forks inherit only proven prefix times. Reserved parent refs
 // outside that prefix remain available without suppressing a child's own clock.
 const TS_HELPERS = readFileSync(join(here, "patches", "fork-timestamps.block.js"), "utf8").trimEnd();
+const TS_OBSERVATION_PREVIOUS = `  if (enabled && pending.length) {
+    const firstSight = new Set(pending);
+    const stamps = io.state.tsStamps ?? {};
+    for (const m of io.messages) {
+      if (firstSight.has(m.id) && Object.hasOwn(stamps, m.id) &&`;
+const TS_OBSERVATION_CURRENT = `  if (enabled) {
+    const stamps = io.state.tsStamps ?? {};
+    for (const m of io.messages) {
+      if (Object.hasOwn(stamps, m.id) &&`;
+if (!TS_HELPERS.includes(TS_OBSERVATION_CURRENT)) throw new Error("timestamp visibility: current helper shape changed");
+const TS_PREVIOUS_HELPERS = TS_HELPERS.replace(TS_OBSERVATION_CURRENT, TS_OBSERVATION_PREVIOUS);
 const forkBody = uniqueBlockSpan(text, "fork timestamp owner", "async function handlePluginFork(", { expression: true }).block;
 const forkClock = [...forkBody.matchAll(/(\w+)\.state\.nextRunId=(\w+)\.state\.nextRunId;/g)];
 if (forkClock.length !== 1) throw new Error("fork-ts: expected one child/parent clock assignment");
@@ -338,7 +349,8 @@ const TS_REPL = TS_ANCHOR + `__biliCopyForkTimestamps(${forkChild},${forkParent}
 if (!text.includes("function __biliCopyForkTimestamps(")) {
   replaceOnce("fork-ts helpers", CHILD_ANCHOR, TS_HELPERS + "\n" + CHILD_ANCHOR);
 } else if (!text.includes(TS_HELPERS)) {
-  throw new Error("fork-ts: helper body differs; rebuild from the selected clean upstream");
+  if (!text.includes(TS_PREVIOUS_HELPERS)) throw new Error("fork-ts: helper body differs; rebuild from the selected clean upstream");
+  replaceOnce("timestamp visibility migration", TS_PREVIOUS_HELPERS, TS_HELPERS);
 }
 if (text.includes(TS_REPL)) {
   console.log("fork-ts: prefix copy already patched");

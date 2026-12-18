@@ -397,11 +397,10 @@ function __biliObserveForkTimestampIds(io, enabled = false) {
   const remaining = pending.filter(id => !seen.has(id));
   const previousVisible = io.state.__biliForkTsVisible;
   const visible = __biliForkTimestampVisibility(io.state);
-  if (enabled && pending.length) {
-    const firstSight = new Set(pending);
+  if (enabled) {
     const stamps = io.state.tsStamps ?? {};
     for (const m of io.messages) {
-      if (firstSight.has(m.id) && Object.hasOwn(stamps, m.id) &&
+      if (Object.hasOwn(stamps, m.id) &&
         typeof m.ts === "number" && Number.isFinite(m.ts) && stamps[m.id] === m.ts) visible.add(m.id);
     }
   }
