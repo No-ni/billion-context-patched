@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { uniqueBlockSpan } from "./patch-bili-client.mjs";
 
 import { importBiliBindings, readBiliBuild } from "./read-bili-build.mjs";
+import { checkStorageTimestamps } from "./fixtures/storage-timestamps.mjs";
 
 const source = readBiliBuild(process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url));
 const fn = name => uniqueBlockSpan(source, name, "function " + name + "(", { expression: true }).block;
@@ -82,9 +83,10 @@ try {
   const short = join(root, "short.db"); fs.writeFileSync(short, walHead.subarray(0, 99));
   probe(short, false); probe(wal, false, true); probe(join(root, "absent.db"), false);
 
-  const { UnifiedStore, planIngest, planIngestDelta } = await importBiliBindings(
+  const runtime = await importBiliBindings(
     process.argv[2] ?? new URL("../vendor/billion-context/dist/index.js", import.meta.url), root,
-    ["UnifiedStore", "planIngest", "planIngestDelta"]);
+    ["UnifiedStore", "planIngest", "planIngestDelta", "loadLegacyView", "BatchedViewVerification", "UnifiedShadow", "createStampTimestampsNode"]);
+  const { UnifiedStore, planIngest, planIngestDelta } = runtime;
   const index = join(root, "refs.db");
   const store = UnifiedStore.open(index, "node:sqlite");
   try {
@@ -169,7 +171,9 @@ try {
   } finally {
     store.close();
   }
-  console.log(`storage: ${cases} cases passed (ref body integrity, depth-aware serialization, real WAL/rollback, bounded reads, error cleanup and config precedence)`);
+  const timestampCases = checkStorageTimestamps(runtime, root, source);
+  cases += timestampCases;
+  console.log(`storage: ${cases} cases passed (${timestampCases} timestamp round-trip, continuation and migration cases; ref body integrity, depth-aware serialization, real WAL/rollback, bounded reads, error cleanup and config precedence)`);
 } finally {
   db?.close();
   fs.rmSync(root, { recursive: true, force: true });

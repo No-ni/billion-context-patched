@@ -40,7 +40,7 @@
              draft.imageOffloadCountQuantum = 10;
              draft.requestImageMaxBytes = 150 * 1024;
              draft.requestImagePixelBudget = 1440000;
-             draft.maxRequestImageBytes = 2 * 1024 * 1024;
+             draft.maxRequestImageBytes = 3584 * 1024;
              if (el) el.value = JSON.stringify(draft, null, 2);
              refreshDirtyFlag();
              hydrateImageCard();

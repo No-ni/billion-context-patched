@@ -87,12 +87,14 @@ check("PI routes receive compact image projection defaults", () => {
   assert.deepEqual(imageBudgetOps({}, row("llm-pi-ai", { providers: { test: {} } }, { providers: { test: {} } }), pi()), [
     { op: "set", path: ["providers", "test", "requestImageMaxBytes"], value: 153600 },
     { op: "set", path: ["providers", "test", "requestImagePixelBudget"], value: 1440000 },
-    { op: "set", path: ["providers", "test", "maxRequestImageBytes"], value: 2097152 },
+    { op: "set", path: ["providers", "test", "maxRequestImageBytes"], value: 3670016 },
+    { op: "set", path: ["providers", "test", "maxRequestImages"], value: 20 },
+    { op: "set", path: ["providers", "test", "imageOffloadCountQuantum"], value: 10 },
   ]);
 });
 check("PI defaults replace a loose authored provider budget", () => {
   const authored = { requestImageMaxBytes: 180000, requestImagePixelBudget: 900000, maxRequestImageBytes: 4000000 };
-  assert.equal(imageBudgetOps({}, row("llm-pi-ai", { providers: { test: authored } }, { providers: { test: authored } }), pi()).length, 3);
+  assert.equal(imageBudgetOps({}, row("llm-pi-ai", { providers: { test: authored } }, { providers: { test: authored } }), pi()).length, 5);
 });
 check("explicit plugin PI budgets override provider values", () => {
   const root = row("llm-pi-ai", { providers: { test: { requestImageMaxBytes: 180000 } } }, {
@@ -102,12 +104,14 @@ check("explicit plugin PI budgets override provider values", () => {
     { op: "set", path: ["providers", "test", "requestImageMaxBytes"], value: 153600 },
     { op: "set", path: ["providers", "test", "requestImagePixelBudget"], value: 1440000 },
     { op: "set", path: ["providers", "test", "maxRequestImageBytes"], value: 2097152 },
+    { op: "set", path: ["providers", "test", "maxRequestImages"], value: 20 },
+    { op: "set", path: ["providers", "test", "imageOffloadCountQuantum"], value: 10 },
   ]);
 });
 check("invalid PI budgets fail closed", () => {
   assert.deepEqual(imageBudgetOps({ requestImageMaxBytes: 0 }, row("llm-pi-ai"), pi()), []);
   assert.deepEqual(imageBudgetOps({ maxRequestImageBytes: 2.5 }, row("llm-pi-ai"), pi()), []);
-  assert.equal(imageBudgetOps({}, row("llm-pi-ai", { providers: { test: { requestImageMaxBytes: 0 } } }), pi()).length, 3);
+  assert.equal(imageBudgetOps({}, row("llm-pi-ai", { providers: { test: { requestImageMaxBytes: 0 } } }), pi()).length, 5);
 });
 check("an untouched catalog route is never given a profile", () => {
   // DSH reports a provider as configured as soon as its profile exists, so a
@@ -125,7 +129,7 @@ const providerEntry = (ns = rootRoute.settingsNs, provider = rootRoute.provider)
   options: { id: ns, config: { provider } },
   fiber: { runtime: { name: "llm-pi-ai-provider", Config: { dict: {
     provider: { type: "string", meta: { required: true } },
-    ...Object.fromEntries(["requestImageMaxBytes", "requestImagePixelBudget", "maxRequestImageBytes"].map(key =>
+    ...Object.fromEntries(["requestImageMaxBytes", "requestImagePixelBudget", "maxRequestImageBytes", "maxRequestImages", "imageOffloadCountQuantum"].map(key =>
       [key, { type: "number", meta: { volatile: true } }])),
   } } } },
 });
@@ -135,9 +139,11 @@ check("an independent PI row is identified by its loaded plugin schema and autho
   assert.deepEqual(imageBudgetOps({}, descriptor, rootRoute, entry), [
     { op: "set", path: ["requestImageMaxBytes"], value: 153600 },
     { op: "set", path: ["requestImagePixelBudget"], value: 1440000 },
-    { op: "set", path: ["maxRequestImageBytes"], value: 2097152 },
+    { op: "set", path: ["maxRequestImageBytes"], value: 3670016 },
+    { op: "set", path: ["maxRequestImages"], value: 20 },
+    { op: "set", path: ["imageOffloadCountQuantum"], value: 10 },
   ]);
-  assert.deepEqual(imageBudgetOps({ requestImageMaxBytes: 120000, requestImagePixelBudget: 800000, maxRequestImageBytes: 900000 }, descriptor, rootRoute, entry).map(op => op.value), [120000, 800000, 900000]);
+  assert.deepEqual(imageBudgetOps({ requestImageMaxBytes: 120000, requestImagePixelBudget: 800000, maxRequestImageBytes: 900000 }, descriptor, rootRoute, entry).map(op => op.value), [120000, 800000, 900000, 20, 10]);
   assert.deepEqual(imageBudgetOps({}, descriptor, rootRoute), [], "provider and row ids alone do not prove PI identity");
   assert.deepEqual(imageBudgetOps({}, descriptor, rootRoute, providerEntry(rootRoute.settingsNs, "wrong")), []);
   entry.fiber.runtime.name = "another-provider";
@@ -147,7 +153,7 @@ check("an independent PI row is identified by its loaded plugin schema and autho
   assert.deepEqual(imageBudgetOps({}, descriptor, rootRoute, entry), []);
 });
 check("PI dict and root expressions are never replaced with a numeric budget", () => {
-  for (const key of ["requestImageMaxBytes", "requestImagePixelBudget", "maxRequestImageBytes"]) {
+  for (const key of ["requestImageMaxBytes", "requestImagePixelBudget", "maxRequestImageBytes", "maxRequestImages", "imageOffloadCountQuantum"]) {
     const value = { [key]: { __jsExpr: "custom.limit" } };
     assert.deepEqual(imageBudgetOps({}, row("llm-pi-ai", { providers: { test: value } }, { providers: { test: value } }), pi()), []);
     const entry = providerEntry();
@@ -157,6 +163,35 @@ check("PI dict and root expressions are never replaced with a numeric budget", (
   }
   assert.deepEqual(imageBudgetOps({}, row("llm-pi-ai", { providers: { __jsExpr: "profiles" } }), pi()), []);
   assert.deepEqual(imageBudgetOps({}, row("llm-pi-ai", { providers: { test: {} } }), { ...pi(), provider: "wrong" }), []);
+});
+check("the global 20/15 count budget reaches both PI layouts with the 3.5 MiB default", () => {
+  const config = { maxRequestImages: 20, imageOffloadCountQuantum: 15 };
+  const authored = { maxRequestImages: 50, imageOffloadCountQuantum: 10, maxRequestImageBytes: 33554432 };
+  const entry = providerEntry();
+  Object.assign(entry.options.config, authored);
+  for (const ops of [
+    imageBudgetOps(config, row("llm-pi-ai", { providers: { test: authored } }, { providers: { test: authored } }), pi()),
+    imageBudgetOps(config, row(rootRoute.settingsNs, authored, authored), rootRoute, entry),
+  ]) {
+    assert.deepEqual(ops.map(op => [op.path.at(-1), op.value]), [
+      ["requestImageMaxBytes", 153600], ["requestImagePixelBudget", 1440000],
+      ["maxRequestImageBytes", 3670016], ["maxRequestImages", 20], ["imageOffloadCountQuantum", 15],
+    ]);
+    assert.ok(ops.every(op => op.path.at(-1) !== "maxImagesPerRequest"), "PI uses maxRequestImages, not the DeepSeek field");
+  }
+});
+check("PI count validation, low limits and unchanged five-field settings are consistent", () => {
+  const descriptor = row("llm-pi-ai", { providers: { test: {} } }, { providers: { test: {} } });
+  assert.deepEqual(imageBudgetOps({ maxRequestImages: 5 }, descriptor, pi()).slice(-2).map(op => op.value), [5, 5]);
+  for (const config of [{ maxRequestImages: 0 }, { imageOffloadCountQuantum: 0 },
+    { maxRequestImages: null }, { imageOffloadCountQuantum: null },
+    { maxRequestImages: undefined }, { imageOffloadCountQuantum: undefined },
+    { maxRequestImages: 20, imageOffloadCountQuantum: 21 }, { maxRequestImages: 2.5 },
+    { imageOffloadCountQuantum: { __jsExpr: "batch" } }]) assert.deepEqual(imageBudgetOps(config, descriptor, pi()), []);
+  const current = { requestImageMaxBytes: 153600, requestImagePixelBudget: 1440000,
+    maxRequestImageBytes: 3670016, maxRequestImages: 20, imageOffloadCountQuantum: 15 };
+  assert.deepEqual(imageBudgetOps({ maxRequestImages: 20, imageOffloadCountQuantum: 15 },
+    row("llm-pi-ai", { providers: { test: current } }, { providers: { test: current } }), pi()), []);
 });
 
 const home = mkdtempSync(join(tmpdir(), "bili-image-budget-"));
@@ -244,7 +279,8 @@ try {
   });
   const profile = name => rows[2].user.providers[name];
   const budgeted = () => profiles.every(name => profile(name).requestImageMaxBytes === 153600 &&
-    profile(name).requestImagePixelBudget === 1440000 && profile(name).maxRequestImageBytes === 2097152);
+    profile(name).requestImagePixelBudget === 1440000 && profile(name).maxRequestImageBytes === 3670016 &&
+    profile(name).maxRequestImages === 20 && profile(name).imageOffloadCountQuantum === 10);
   await eventually(() => rows.slice(0, 2).every(target => target.user.maxImagesPerRequest === 20 && target.user.imageOffloadCountQuantum === 10) && budgeted());
   assert.equal(writes, 2 + profiles.length);
   assert.ok(!readFileSync(backupPath, "utf8").includes("ghost"), "a dead backup entry must be pruned");
@@ -256,13 +292,16 @@ try {
       baseURL: "https://" + name + ".test/v1",
       requestImageMaxBytes: 153600,
       requestImagePixelBudget: 1440000,
-      maxRequestImageBytes: 2097152,
+      maxRequestImageBytes: 3670016,
+      maxRequestImages: 20,
+      imageOffloadCountQuantum: 10,
     });
   }
 
   writeFileSync(configPath, JSON.stringify({ maxRequestImages: 34, imageOffloadCountQuantum: 7 }));
-  await eventually(() => rows.slice(0, 2).every(target => target.user.maxImagesPerRequest === 34 && target.user.imageOffloadCountQuantum === 7));
-  assert.equal(writes, 2 + profiles.length + 2);
+  await eventually(() => rows.slice(0, 2).every(target => target.user.maxImagesPerRequest === 34 && target.user.imageOffloadCountQuantum === 7) &&
+    profiles.every(name => profile(name).maxRequestImages === 34 && profile(name).imageOffloadCountQuantum === 7));
+  assert.equal(writes, 2 + profiles.length + 2 + profiles.length);
   await dispose();
   assert.deepEqual(rows.slice(0, 2).map(target => [target.user.maxImagesPerRequest, target.user.imageOffloadCountQuantum]), [[34, 7], [34, 7]]);
   for (const name of profiles) {
@@ -355,7 +394,8 @@ try {
     listeners2.get("settings/document-updated")();
     await eventually(() => rows2[0].user.providers.late.requestImageMaxBytes === 153600 &&
       rows2[0].user.providers.late.requestImagePixelBudget === 1440000 &&
-      rows2[0].user.providers.late.maxRequestImageBytes === 2097152);
+      rows2[0].user.providers.late.maxRequestImageBytes === 3670016 &&
+      rows2[0].user.providers.late.maxRequestImages === 20 && rows2[0].user.providers.late.imageOffloadCountQuantum === 10);
     const lateBackup = readFileSync(backupPath2, "utf8");
     assert.ok(lateBackup.includes("late"), "a newly configured provider must be recorded for restore");
     assert.ok(lateBackup.includes("\"name\":\"requestImageMaxBytes\""), "a backup record must name the field it captured");
@@ -431,14 +471,20 @@ try {
       return { listeners, dispose: () => dispose() };
     };
     const backupPath3 = configPath3 + ".image-budget-backup.json";
+    const oldProjection = { requestImageMaxBytes: 153600, requestImagePixelBudget: 1440000, maxRequestImageBytes: 2097152 };
+    Object.assign(rows3[0].user.providers.fresh, oldProjection);
+    Object.assign(rows3[0].value.providers.fresh, oldProjection);
+    writeFileSync(backupPath3, JSON.stringify({ version: 1, entries: [{
+      key: "llm-pi-ai|providers|fresh", ns: "llm-pi-ai", path: ["providers", "fresh"],
+      fields: Object.values(oldProjection).map(applied => ({ hadValue: false, applied })),
+    }] }));
     const first = boot();
-    await eventually(() => rows3[0].user.providers.fresh.requestImageMaxBytes === 153600);
+    await eventually(() => rows3[0].user.providers.fresh.maxRequestImageBytes === 3670016 &&
+      rows3[0].user.providers.fresh.imageOffloadCountQuantum === 10);
     assert.ok(readFileSync(backupPath3, "utf8").includes("\"name\":\"requestImageMaxBytes\""), "the backup must name each field so a later process can restore it");
-    // A file written by the previous release has no field names; a full set is
-    // still restorable because the capture order is PI_IMAGE_KEYS order.
-    const legacy = JSON.parse(readFileSync(backupPath3, "utf8"));
-    for (const entry of legacy.entries) for (const field of entry.fields) delete field.name;
-    writeFileSync(backupPath3, JSON.stringify(legacy));
+    assert.deepEqual(JSON.parse(readFileSync(backupPath3, "utf8")).entries[0].fields.map(field => field.name),
+      ["requestImageMaxBytes", "requestImagePixelBudget", "maxRequestImageBytes", "maxRequestImages", "imageOffloadCountQuantum"],
+      "0.9.2 unnamed three-field backups migrate before the two new fields are captured");
     const second = boot();
     await pause(50);
     await second.dispose();

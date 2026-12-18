@@ -194,7 +194,7 @@ function mount(draft, options = {}) {
 {
   const card = mount({});
   check("defaults: per-image request target 150 KiB", byId(card.box, "image-request-kb").value === "150");
-  check("defaults: total image cap 2048 KiB", byId(card.box, "image-total-kb").value === "2048");
+  check("defaults: total image cap 3584 KiB (3.5 MiB)", byId(card.box, "image-total-kb").value === "3584");
   check("defaults: pixel budget 1440000", byId(card.box, "image-pixel-budget").value === "1440000");
   check("defaults: at most 20 request images", byId(card.box, "image-max-request").value === "20");
   check("defaults: retire 10 images per step", byId(card.box, "image-offload-quantum").value === "10");
@@ -229,7 +229,7 @@ function mount(draft, options = {}) {
   check("request above total: rejected", card.parsed().requestImageMaxBytes === undefined && request.value === "150", request.value);
   total.value = "100";
   total.listeners.change();
-  check("total below request: rejected", card.parsed().maxRequestImageBytes === undefined && total.value === "2048", total.value);
+  check("total below request: rejected", card.parsed().maxRequestImageBytes === undefined && total.value === "3584", total.value);
   max.value = "32";
   max.listeners.change();
   check("budget max 32: saved", card.parsed().maxRequestImages === 32 && card.parsed().imageOffloadCountQuantum === 10, JSON.stringify(card.parsed()));
@@ -320,7 +320,7 @@ check("parseError: disabled", byId(mount({}, { parseError: true }).box, "image-r
     JSON.stringify(draft),
   );
   check("reset: image budget returns to defaults", draft.maxRequestImages === 20 && draft.imageOffloadCountQuantum === 10 &&
-    draft.requestImageMaxBytes === 153600 && draft.requestImagePixelBudget === 1440000 && draft.maxRequestImageBytes === 2097152, JSON.stringify(draft));
+    draft.requestImageMaxBytes === 153600 && draft.requestImagePixelBudget === 1440000 && draft.maxRequestImageBytes === 3670016, JSON.stringify(draft));
   check("reset: unknown key kept", draft.debug === 2, JSON.stringify(draft));
   check("reset: card re-rendered", renders === 1, String(renders));
   check("reset: toast shown", toasts[0] === "cfg.image_restored", JSON.stringify(toasts));

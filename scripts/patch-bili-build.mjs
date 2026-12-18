@@ -45,6 +45,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { uniqueBlockSpan } from "./patch-bili-client.mjs";
 import { patchForkWire } from "./patch-fork-wire.mjs";
+import { patchConflictAdaptation } from "./patch-conflict-adaptation.mjs";
+import { patchStorageTimestamps } from "./patch-storage-timestamps.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
 const splitMode = process.argv[2] === "--split-dir";
@@ -140,6 +142,11 @@ editFunction("storage JSON depth guard", "stringifyForStore", body => {
   if (!anchor) throw new Error("storage JSON depth guard: stringifier changed");
   return body.replace(anchor[0], `try{const json=JSON.stringify(${anchor[1]});if(__biliJsonNestingTooDeep(json))throw new RangeError("JSON nesting depth exceeds the storage limit");return json}catch(${anchor[2]}){`);
 });
+
+const storageTimestamps = patchStorageTimestamps(text);
+text = storageTimestamps.text;
+changed ||= storageTimestamps.changed;
+console.log("storage timestamp verification: " + (storageTimestamps.changed ? "patched" : "already patched"));
 
 // ── 1. outbound request-body compression ────────────────────────────────────
 const BLOCK = readFileSync(join(here, "patches", "outbound-encoding.block.js"), "latin1").replace(/\s+$/, "");
@@ -713,17 +720,17 @@ for (const [name, block] of [["markup", CARD_MARKUP], ["script", CARD_SCRIPT], [
 // keys there covers both the rendered markup and the script side.
 const IMAGE_CARD_COPY_ZH = {
   "cfg.image": "图像预算",
-  "cfg.image_desc": "控制每次请求携带的图片体积、像素和数量。这些参数写入 DSH 原生设置，保存后对下一条请求生效，停用本插件后仍然保留。",
+  "cfg.image_desc": "控制每次请求携带的图片体积、像素和数量。参数写入 DSH 原生设置，保存后对下一条请求生效；PI 预算在停用本插件时按备份恢复。",
   "cfg.image_request_kb": "每张图片请求目标（KiB）",
   "cfg.image_request_kb_hint": "默认 150 KiB；DSH 会优先使用 JPEG 或 WebP 等更紧凑格式。",
   "cfg.image_total_kb": "单次请求图片总上限（KiB）",
-  "cfg.image_total_kb_hint": "默认 2048 KiB；超出后宿主优先退役较早图片。",
+  "cfg.image_total_kb_hint": "默认 3584 KiB（3.5 MiB）；超出后优先按配置批次退役较早图片。",
   "cfg.image_pixel_budget": "每张图片像素预算",
   "cfg.image_pixel_budget_hint": "默认 1440000 像素，约等于 1200 像素长边级别；不会放大图片。",
   "cfg.image_max_request": "每条请求最多保留的图片数",
   "cfg.image_max_request_hint": "默认 20 张；超过后宿主会把最早的图片改成占位说明，避免原始请求体持续变大。",
   "cfg.image_offload_quantum": "每次退役的图片数",
-  "cfg.image_offload_quantum_hint": "默认 10 张；达到上限时按这个数量逐批退役，不能大于图片上限。",
+  "cfg.image_offload_quantum_hint": "默认 10 张；PI 的数量或体积超限都按此批次退役，现存图片不足一批时取实际数量；不能大于图片上限。",
   "cfg.image_restore": "还原宿主退役的图片",
   "cfg.image_restore_hint": "默认开启。宿主把超过上限的图片换成占位说明后，代理在发送前把占位换回退役前的原始图片，上游前缀因此保持不变、缓存继续命中；取不到原始字节时保留占位。",
   "cfg.image_budget_invalid": "请输入正整数，且每次退役数量不能大于图片上限",
@@ -732,17 +739,17 @@ const IMAGE_CARD_COPY_ZH = {
 };
 const IMAGE_CARD_COPY_EN = {
   "cfg.image": "Image budget",
-  "cfg.image_desc": "Controls how much image data each request carries: bytes, pixels and count. These keys live in DSH's native settings and apply to the next request after saving; they stay in effect when this plugin is disabled.",
+  "cfg.image_desc": "Controls image bytes, pixels and count in DSH's native settings, effective on the next request after saving. PI budgets restore from backups when this plugin is disabled.",
   "cfg.image_request_kb": "Per-image request target (KiB)",
   "cfg.image_request_kb_hint": "Defaults to 150 KiB; DSH prefers compact JPEG or WebP output.",
   "cfg.image_total_kb": "Total image cap per request (KiB)",
-  "cfg.image_total_kb_hint": "Defaults to 2048 KiB; older images are offloaded first when exceeded.",
+  "cfg.image_total_kb_hint": "Defaults to 3584 KiB (3.5 MiB); older images are offloaded in configured batches when exceeded.",
   "cfg.image_pixel_budget": "Pixels per image",
   "cfg.image_pixel_budget_hint": "Defaults to 1440000 pixels, roughly a 1200 px long edge; images are never enlarged.",
   "cfg.image_max_request": "Maximum images kept per request",
   "cfg.image_max_request_hint": "Defaults to 20. Above the limit, the host replaces the oldest images with placeholders so the original request body cannot keep growing.",
   "cfg.image_offload_quantum": "Images retired per step",
-  "cfg.image_offload_quantum_hint": "Defaults to 10. Images are retired in batches at the limit; this cannot exceed the image limit.",
+  "cfg.image_offload_quantum_hint": "Defaults to 10. PI count and byte overflows both retire batches, capped by retained images; this cannot exceed the image limit.",
   "cfg.image_restore": "Restore images retired by the host",
   "cfg.image_restore_hint": "On by default. When DSH replaces over-limit images with placeholders, the proxy puts the original pre-offload images back before sending, so the upstream prefix stays unchanged and the prompt cache keeps hitting; placeholders stay when the bytes are unknown.",
   "cfg.image_budget_invalid": "Enter positive whole numbers; the retirement count cannot exceed the image limit",
@@ -1901,6 +1908,11 @@ editFunction("conflict adaptation classification", "formatConflictSection", body
   return editInside("conflict adaptation advice", body, "let advice;if(meaningful.length===0){",
     'let advice;if(adaptationOnly){advice="The events above are model/provider switches or cross-build id re-mints that bili already adopted: the fold snapshot, refs and tool pairs were preserved and no history was rewritten. There is no second compressor to hunt for; no action needed."}else if(meaningful.length===0){');
 });
+
+const conflictAdaptation = patchConflictAdaptation(text);
+text = conflictAdaptation.text;
+changed ||= conflictAdaptation.changed;
+console.log("recovered ID adaptation display: " + (conflictAdaptation.changed ? "patched" : "already patched"));
 
 // B33. A deferred full-resend history is unread, not opaque. Keep the raw
 // comparability proof and its version identical in the proxy and native bundle.

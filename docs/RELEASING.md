@@ -28,6 +28,8 @@ gh run view <run-id> --repo No-ni/billion-context-patched
 
 本地 host 检查用 `node scripts/check-all.mjs --host --host-modules <实际模块目录>`，缺依赖明确未运行。offline 允许本机端口和临时资源，不调用真实模型。CI 通过不等于真机验证已完成。
 
+图片批次模拟已纳入完整 offline 门禁，真实 PI 请求/错误恢复/projection 回归已纳入每个 host CI 样本。适配新版 DSH 必须按 [维护指南](MAINTENANCE.md#后续-dsh-版本的图片功能复核) 先在其精确真实模块上验证五项预算与批次，不能仅更新兼容名单。
+
 ## 3. 合入与打标签
 
 在现有授权下审阅并合入；本仓库默认直接向自己的 origin 维护，不自动开 PR。发布前再次 fetch，确认远端无未审阅的新提交，`main` 可快进到已检查的提交；若远端变更，先合入并重新检查。普通合并按 SPEC 第 7 节核对，不改写来源历史。

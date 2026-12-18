@@ -46,8 +46,8 @@ const eventually = async (predicate, label) => {
     await pause(10);
   }
 };
-const keys = ["requestImageMaxBytes", "requestImagePixelBudget", "maxRequestImageBytes"];
-const standard = [153600, 1440000, 2097152];
+const keys = ["requestImageMaxBytes", "requestImagePixelBudget", "maxRequestImageBytes", "maxRequestImages", "imageOffloadCountQuantum"];
+const standard = [153600, 1440000, 3670016, 20, 10];
 const budget = config => keys.map(key => config[key]);
 let checks = 0;
 const ok = label => { checks++; console.log("  OK " + label); };
@@ -152,7 +152,7 @@ try {
     assert.deepEqual(rootBackup.path, []);
     assert.equal(rootBackup.provider, "fixture-root");
     assert.deepEqual(rootBackup.fields.map(field => field.name), keys);
-    ok("actual SettingsForms persists all three root/dict budgets and restorable root identity");
+    ok("actual SettingsForms persists all five root/dict budgets and restorable root identity");
 
     // A real disabled Entry stays authored but loses its runtime/descriptor.
     // Successful describe() therefore cannot be used as deletion evidence.
@@ -197,7 +197,7 @@ try {
     current = await boot();
     await eventually(() => root().requestImageMaxBytes === standard[0], "budget after temporary absence");
 
-    const explicit = [120000, 900000, 1100000];
+    const explicit = [120000, 900000, 1100000, 20, 15];
     injectEdit = async entry => {
       await entry.update({ config: { ...entry.options.config, timeoutMs: 456 } });
       ctx.settings.describe();

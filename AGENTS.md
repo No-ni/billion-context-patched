@@ -4,7 +4,7 @@
 
 ## 每次更新、修复、合并或升级前必读
 
-1. 完整阅读 [docs/SPEC.md](docs/SPEC.md)，其中记录 R1、B1–B33、W1–W7、I1–I5 和 PCK-01–PCK-05 的要求。上游未修的自修复另读 [docs/SELF-FIXES.md](docs/SELF-FIXES.md)。
+1. 完整阅读 [docs/SPEC.md](docs/SPEC.md)，其中记录 R1、B1–B33、W1–W10、I1–I5、IMG-01–IMG-13 和 PCK-01–PCK-05 的要求。上游未修的自修复另读 [docs/SELF-FIXES.md](docs/SELF-FIXES.md)。
 2. 阅读 [docs/MAINTENANCE.md](docs/MAINTENANCE.md)，再按改动范围阅读 [docs/PATCHES.md](docs/PATCHES.md) 和相关 `docs/audits/`。发布另读 [docs/RELEASING.md](docs/RELEASING.md)。
 3. 现场核对 `git status`、分支、远端、日志及标签，识别已有用户改动。不得擅自覆盖、回退、暂存隐藏或删除它们。
 
@@ -29,6 +29,7 @@
 - 修改补丁块后，`already patched` 不证明函数体已更新。须从选定干净上游重打或提供旧版迁移，再验证最终产物、字节一致与幂等；锚点命中不等于行为兼容。
 - 先构建候选，再检查最终生成物；统一入口为 `node scripts/check-all.mjs --offline`。host 检查显式提供 `--host-modules`，缺依赖必须报告未运行，不能算通过。禁止使用 `--skip-smoke` 绕过发布检查。
 - 历史故障回归也是合并验收对象，按 SPEC 第 7 节保留并验证；上游重构或等价替代后仍须有等价检查。B8/B10/B22 的故障证据与回归入口见 [连续空工具结果修复审计](docs/audits/2026-11-15-snapshot-tool-seam.md)。
+- IMG-10a / SF-25 / SF-26 是基线更新的必保留项：PI 五项预算同步、3.5 MiB 默认及重置、纯字节超限的批次恢复与旧三字段备份迁移，见 [图片批次审计](docs/audits/2026-12-16-pi-image-offload-0.9.3.md)。更新 bili、accelerator 或 DSH 时按 [维护流程](docs/MAINTENANCE.md#3-上游升级操作) 检查包装入口、`image-offload.js` 随包复制、完整 offline 和每个精确 host/CI 的永久回归；上游已支持数量批次不证明字节批次等价，替代后仍须保留稳定编号、来源和功能测试。
 - B22 的二次校正也须验证成功、提前拒绝、异常和断开后的持久化请求计数，以及重建后的图片预算；见 [0.6.9 发布复核](docs/audits/2026-11-15-release-0.6.9.md)。
 - I1 的 WAL 文件头识别、有限读取和句柄关闭也须保留回归；存储默认与显式选择、冷恢复的验收见 [主线整合审计](docs/audits/2026-11-15-upstream-integration.md)，入口为 `check-storage.mjs` 和 mock E2E。
 - 不要把机器上的配置写成插件默认值；用户明确要求的默认变更须先在 SPEC 决策记录登记。

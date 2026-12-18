@@ -34,11 +34,11 @@ if (host) {
     throw new Error(`host checks NOT RUN: expected @deepseek-ai/dsh@${expectedVersion}, found ${packageVersion ?? "unknown"} in ${modules}`);
   }
 }
-const steps = host ? ["check-runtime", "check-ledger-runtime",
-  ...(expectedVersion === "0.3.0-rc.1" ? ["check-wrapper-compat", "check-fork-host", "check-compaction-host", "check-image-budget-host"] : [])] : [
+const steps = host ? ["check-runtime", "check-ledger-runtime", "check-image-offload-host",
+  ...(expectedVersion === "0.3.0-rc.1" ? ["check-wrapper-compat", "check-fork-host", "check-compaction-host", "check-image-budget-host", "check-settings-hmr-host"] : [])] : [
   "check-maintenance", "check-release", "check-views", "check-fork-wire", "check-fold-seam", "check-fold-matrix", "check-client-fold",
   "check-compaction-gate",
-  "check-image-card", "check-image-budget", "check-image-restore", "check-dsh-runtime", "check-upstream-ux", "check-preflight", "check-storage", "check-ref-integrity", "smoke", "check-outbound-encoding", "check-restart", "check-wrapper", "check-wrapper-compat", "check-fork-host", "check-e2e-mock",
+  "check-image-card", "check-image-budget", "check-image-offload", "check-image-restore", "check-dsh-runtime", "check-upstream-ux", "check-preflight", "check-storage", "check-ref-integrity", "smoke", "check-outbound-encoding", "check-restart", "check-wrapper", "check-wrapper-compat", "check-fork-host", "check-e2e-mock",
 ];
 for (const step of steps) {
   console.log("\n> " + step);

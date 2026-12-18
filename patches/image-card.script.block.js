@@ -5,7 +5,7 @@
         if (!box) return;
         box.innerHTML = "";
         const fe = $("cfg-file-edit");
-        const DEFAULT_REQUEST_KB = 150, DEFAULT_TOTAL_KB = 2048, DEFAULT_PIXELS = 1440000;
+        const DEFAULT_REQUEST_KB = 150, DEFAULT_TOTAL_KB = 3584, DEFAULT_PIXELS = 1440000;
         const DEFAULT_IMAGES = 20, DEFAULT_QUANTUM = 10;
         let draft = {};
         try {

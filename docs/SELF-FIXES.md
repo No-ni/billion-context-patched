@@ -70,6 +70,44 @@
 
 这些是既定用户后改保护、在途血缘与未知可恢复要求的补全，不扩大插件支持版本或真实 UI/模型验收范围。实现与实际验证见 [W9 与发布复核记录](audits/2026-12-13-upstream-driven-compat-warning.md)。
 
+## 2026-12-16：PI 数量漏同步与字节超限逐张退役（0.9.3）
+
+来源固定为本仓库 0.9.2 的包装代码，以及本机 DSH `0.3.0-rc.1` 的 PI、共享图片预算和原生退役模块；未升级 bili/accelerator。两个问题须分开归因：只同步三项是本包装包自己的遗漏，纯体积只卸最少数量则是宿主现有策略，按用户授权在插件层扩展批次。
+
+| 编号 | 条款 | 根因与修复 | 永久回归及后续复核 |
+| --- | --- | --- | --- |
+| SF-25 | IMG-10a | `piImageBudgetOps` 只写字节/像素三项，漏了 PI 已支持的 `maxRequestImages` / `imageOffloadCountQuantum`，所以本机全局 20 / 15 没进入 PI。扩成五项，旧 dict 和独立 provider 都同步；默认总量改为 3.5 MiB，旧三项备份按原顺序迁移，显式配置及用户后改恢复保护保留 | `check-image-budget.mjs` / `check-image-budget-host.mjs`；新 DSH 必须验证真实 schema、20 / 15 写入与五项恢复，不只看键名 |
+| SF-26 | IMG-10a | 宿主共享预算仅在数量超限时按 `countQuantum` 取整；纯字节超限仍只报最少 N=1，原生错误处理按 N 精确退役。`lib/image-offload.js` 在两类宿主错误 waterfall 前置把 N 按当前配置批次取整、按可卸 occurrence 封顶，一次写标准 `image/offload` 后重试；不修改 frozen failure 或再调用默认处理 | 永久 `check-image-offload.mjs` 及每个 host 样本的 `check-image-offload-host.mjs`，覆盖真实 PI 请求/错误/projection、原生 N=1 对照、15 / 30 / 不足一批、摘要、取消、连续追加、冷重放与 owner 销毁；上游等价替代必须保持同等回归 |
+
+未来 DSH 版本先在其精确真实模块执行上述宿主回归，接口变化须修复后再登记支持，不得跳过场景或仅更新版本名单。模拟中的附件编码、模型传输、事件存储是隔离替身；没有宣称真实模型缓存命中率或完整应用 UI 已验证。最终构建、完整门禁、本机安装与生效边界见 [0.9.3 图片批次审计](audits/2026-12-16-pi-image-offload-0.9.3.md)。
+
+更新 bili 或 accelerator 基线同样必须复核 SF-25 / SF-26，规则以 SPEC 第 7 节为准，操作入口见 [上游升级操作](MAINTENANCE.md#3-上游升级操作)。包装模块、installer 复制与卡片补丁均属于本地维护内容，不随 vendor 替换自动重建；等价替代保留稳定编号和永久测试。
+
+## 2026-12-17：后台默认设置继承 HMR 事务（SF-27）
+
+本包装包的 `lib/defaults.js` 在首次启用和 settings/adapter 事件后安排微任务，继承宿主 HMR 的 AsyncLocalStorage 标记。DSH 0.3 的 ConfigEditor 为 Settings 写入另取 `runExclusive`，于是压缩默认与 PI 图片预算均报 `HMR transactions cannot be nested`；即使原事务结束，旧异步标记也不会自动消失。这是自有后台任务排队的遗漏，已有配置编辑替身没有执行 HMR 队列，未覆盖该失败。
+
+本机安装触发真实重载后进一步确认，旧实例的 PI 恢复在当前 HMR 事务中执行，另开 Settings 事务同样被拒绝；若直接退出标记后等待写入，又会与正在等待该卸载钩子的 HMR 互相等待。HMR 卸载先交还事务，将等待在途写入和恢复作为后续任务；正常卸载仍 await，原备份和新实例 claim 保护不变，不新增定时器。
+
+真实模块再次重载还复现了同进程备份锁超时：新旧模块各自尝试文件锁，慢写入超过两秒后新实例提前放弃，claim 不能可靠保留。完整备份事务现在先进入同进程共享队列，跨 ESM 实例使用同一队列；空队列及时清理，跨进程仍执行原文件锁与接管证明。
+
+| 编号 | 条款 | 修复与保留边界 | 永久回归 |
+| --- | --- | --- | --- |
+| SF-27 | I4 / IMG-10a | 安排两个默认 flush 时退出可选 `hmr.executing` 上下文；HMR 卸载先交还事务，再等在途写入并按原备份恢复；同进程新旧模块共享备份事务队列。Settings / ConfigEditor 的事务、跨进程文件锁与版本核对保留；显式关闭/gzip、PI 五项默认、普通卸载等待和新实例 claim 保护不变 | 显式 0.3 `check-settings-hmr-host.mjs`：固定真实 HMR 队列、ConfigEditor 独占写入、SettingsForms/Loader/PI；旧 defaults 双项报错、仅排队修复的恢复报错、同进程锁超时，首次启用、HMR 事件新增渠道、显式值与冲突、活配置 br、五项预算、普通/HMR 卸载、在途写入、实例交接、跨模块慢写入与队列清理、真正嵌套仍拒绝；接入完整 rc.1 host / CI |
+
+来源固定为本包装包当前 0.9.3 修改与本机精确 `0.3.0-rc.1` 宿主，没有升级 bili/accelerator 或改宿主代码。后续宿主改变事务接口时必须保留同等初始化和事件回归，不能把 `queueMicrotask` 或延迟执行等同于退出异步上下文。修复和实测边界见 [本轮审计](audits/2026-12-17-settings-hmr-defaults.md)。
+
+## 2026-12-17：已恢复 ID 适配误报与时间戳读取遗漏（SF-28 / SF-29）
+
+来源固定为官方 bili npm `0.1.219` / build `9c4e7d4b4e6df7272387fee4f18ad6fac55d2c8b` 与本仓库当前 0.9.3 候选，没有升级上游。用户明确授权修复正常使用时的误报并排查同会话其他问题。两个问题分别复现，不把横幅误报解释为存储损坏或第二压缩器。
+
+| 编号 | 条款 | 根因与本地修复 | 永久回归及后续替代 |
+| --- | --- | --- | --- |
+| SF-28 | B32 | 官方横幅 `bili_conflictSeverity` 将全部残差事件计作 `signalN`，没有排除已恢复的 `id-churn-adoption`；本地此前只改了诊断建议，头部仍描述外部改写。`patch-conflict-adaptation.mjs` 将两种已恢复适配计入静默分类，纯适配诊断说明已恢复、无需处置，真实混合信号保留 | `check-upstream-ux.mjs` / `fixtures/conflict-adaptation.mjs`：用户形状的 20 条、两种适配、已处理原生记录、兄弟/查看器/名称猜测、混合真实信号、旧分类动态误报、完整迁移与幂等及残缺/重复拒绝；官方等价替代后仍须通过同等用例 |
+| SF-29 | I1 / B7 | `serializeForStore` 将 `ts` 从正文移到 SQLite 独立列，但 `BatchedViewVerification` 只解析正文；已有时间在校验时消失，持续漂移导致全量重存与 JSON 副本冻结。`patch-storage-timestamps.mjs` 在校验读取器恢复有限列值，输入缺省时间只与已有首见时间对齐；不改格式、哈希、writer 默认或 digest 归一化，正式恢复保留 B7 的时间证明 | `check-storage.mjs` / `fixtures/storage-timestamps.mjs`：真实 SQLite 列/正文往返、0/无值/旧嵌入值、冷重开和实际盖戳节点、50 轮有时间戳/25 轮无时间戳追加及旧冻结解除、真实 digest 与正文变化检出、整体迁移和残缺/重复拒绝；不得以跳过抽样或一律忽略 ts 作为替代 |
+
+本机只读证据、修复前后的隔离验证、最终构建与未覆盖项见 [本轮审计](audits/2026-12-17-conflict-adaptation-storage-timestamps.md)。固定版本存在缺陷不代表已核查官方最新主线状态；后续等价替代须固定完整来源并保留 SF 编号和行为回归。
+
 ## 复核命令
 
 在候选上游检出里执行（路径相对上游仓库根目录）：

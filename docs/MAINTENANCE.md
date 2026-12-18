@@ -55,10 +55,12 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 m
 | B29 | 步骤 9c，`patches/client-fold.block.js`。四个 HTTP 入口在折叠对账后、出站估算前，以实际覆盖 ID 重建客户端视图 | `check-client-fold.mjs` 验证边界、重锚和原降级；`check-fold-seam.mjs` 验证实际摘要、工具结果与前缀字节；`check-preflight.mjs`、`check-views.mjs` 验证既有路径；真实网关缓存命中需真机 |
 | B30 | `patches/fold-trace.block.js` 和 `patches/fold-archive.block.js`，由 `patch-bili-build.mjs` 接入压缩、视图、工具入口和共享转发。使用原有调试开关，本地 SQLite 归档独立保留正文 | `check-fold-seam.mjs` 验证关闭开关、完全与部分匹配缺失、出站逐项 SHA-256、工具配对与用量，以及原文字节、重试、头遮盖、容量淘汰、过期和失败隔离 |
 | B31 | `patch-bili-build.mjs` 的 OpenAI watermark 持久化窗口。从 Stage 0 已绑定的核心列表取与解析窗口同长度的尾段 | `check-e2e-mock.mjs` 验证压缩前逐分段 SQLite 引用匹配、两次独立提醒后的出站缩小和工具配对。旧构建在压缩前的断言即失败 |
-| B32 | `patches/openai-reasoning-replay.block.js` 从本会话统一记录核对 OpenAI 全量重发，向 `planReconciliation` 和 `detectUnannouncedHistoryRewrite` 传递证据，沿用 `assembleView`；快速路径续轮同样执行核验，`reasoningOnlyResidual` 作为已解释结果，重放的宿主 ID 以别名进入引用映射，重放行继承稳定时间戳；`applyCompactionArchive` 保留活动块引用的 ID | `check-fold-seam.mjs` 的合成事故进入离线门禁，`--incident-archive` 可对照回放本地原始入站；`--reasoning-replay` 覆盖宿主 ID 重分配、续轮 `fastpath HIT`、再次整体重分配 ID、前缀字节、引用别名和工具身份/正文缺失/整段替换负向用例，`--expect regressed-087` 在保存的 0.8.7 构建上复现假边界。检查实际出站与 SQLite 中的块、引用、边界。详见 [B32 审计](audits/2026-12-01-openai-reasoning-replay.md) 与 [快速路径续轮审计](audits/2026-12-09-model-switch-fastpath-replay.md) |
+| B32 | `patches/openai-reasoning-replay.block.js` 从本会话统一记录核对 OpenAI 全量重发，向 `planReconciliation` 和 `detectUnannouncedHistoryRewrite` 传递证据，沿用 `assembleView`；快速路径续轮同样执行核验，`reasoningOnlyResidual` 作为已解释结果，重放的宿主 ID 以别名进入引用映射，重放行继承稳定时间戳；`applyCompactionArchive` 保留活动块引用的 ID；`patch-conflict-adaptation.mjs` 同步横幅与诊断的已恢复适配分类 | `check-fold-seam.mjs` 的合成事故进入离线门禁，`--incident-archive` 可对照回放本地原始入站；`--reasoning-replay` 覆盖宿主 ID 重分配、续轮 `fastpath HIT`、再次整体重分配 ID、前缀字节、引用别名和工具身份/正文缺失/整段替换负向用例，`--expect regressed-087` 在保存的 0.8.7 构建上复现假边界。检查实际出站与 SQLite 中的块、引用、边界。`check-upstream-ux.mjs` 另覆盖纯适配静默、混合真实信号、旧误报动态对照、完整迁移、幂等和残缺拒绝。详见 [B32 审计](audits/2026-12-01-openai-reasoning-replay.md) 与 [快速路径续轮审计](audits/2026-12-09-model-switch-fastpath-replay.md) |
 | B33 | `patches/fork-wire-comparability.block.js`、`scripts/patch-fork-wire.mjs`；proxy 补丁器与 native 补丁器共用真实消息跨度校验，`rememberPluginMessages` 按证明版本更新同哈希旧判定 | `check-fork-wire.mjs` 的实际函数/旧构建对照/幂等；`check-e2e-mock.mjs --fork-only` 的完整 native 收养和回环出站、HIT/MISS、旧判定冷迁移、续聊/重启/孙 fork、完整与跨块边界、附件与冲突拒绝。两者进入离线门禁，函数检查也进入替换前门禁；真实 DSH/模型仍须单独验证 |
 
 IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保留 IMG-10/IMG-10a 的预算注入与卡片，以及 2026-11-22 按用户要求重新放开的 IMG-12（宿主退役占位还原）与 IMG-13（上传超限 413 兜底）。IMG-12/IMG-13 的实现位于 `patches/image-restore.block.js`，由 `scripts/patch-bili-build.mjs` 的步骤 22 插入；mock E2E 覆盖数组与合并字符串两种宿主形态、开关关闭保留占位、413 折叠一次重发（含泛化 `request_too_large` 与中文体积文案）、折叠失败时恢复请求计数与待发送视图，`check-image-restore.mjs` 覆盖还原缓存上限与开关；字符串比较忽略 accelerator 引用差异，只看可见文本与图片结构。旧检查 `check-image-retention.mjs`、`check-host-image-fallback.mjs` 已删除，历史审计仍可读。
+
+0.9.3 的 IMG-10a 增补由 `lib/defaults.js` 同步 PI 的全部五项预算，默认总量为 3.5 MiB / 3584 KiB，显式全局数量/批次覆盖 PI；旧版三字段备份继续按固定旧顺序迁移。`lib/image-offload.js` 在正常与摘要错误 waterfall 前置处理已核实的 PI 预算失败，把最少数量按当前批次向上取整，以一次标准 `image/offload` 记录交给宿主 projection；不修改 PI 文件或冻结 failure。`check-image-offload.mjs` 是永久离线模拟，精确旧宿主预算/选择器负向 fixture 位于 `scripts/fixtures/dsh-image-offload-030.mjs`；`check-image-offload-host.mjs` 则执行所选宿主的真实 PI 适配器、预算、Cordis 恢复与原生 projection，只有附件编码、模型传输和会话存储使用隔离替身。两者覆盖纯字节 N=1 → 15、数量/混合超限、两批与不足一批、摘要顺序、冻结错误、取消、连续追加、冷重放和卸载。配置备份、用户后改与 owner 回归仍由两个 image-budget 入口验证。来源区分、最终结果和本机安装见 [0.9.3 图片批次审计](audits/2026-12-16-pi-image-offload-0.9.3.md)。
 
 ### 包装包：W1–W10
 
@@ -92,10 +94,10 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 
 | ID | 实现位置 | 检查与覆盖边界 |
 | --- | --- | --- |
-| I1 | installer 的来源选择、自带 vendor/解析器与 build/out/profile；补丁器的 SQLite WAL 头修复与 512 层消息 JSON 深度保护 | `check-wrapper.mjs`；`check-storage.mjs` 的深层消息诊断、真实 WAL/rollback、100 字节有限读取、异常关闭与配置优先级、每 20 次写入的 PASSIVE checkpoint 节拍与读者阻塞时保存不失败；mock E2E 的默认 SQLite 冷恢复；升级核对七文件同基线 |
+| I1 | installer 的来源选择、自带 vendor/解析器与 build/out/profile；补丁器的 SQLite WAL 头修复与 512 层消息 JSON 深度保护；`patch-storage-timestamps.mjs` 在抽样校验读取 ts 列并只对齐输入缺省的首见时间 | `check-wrapper.mjs`；`check-storage.mjs` 的深层消息诊断、真实 WAL/rollback、100 字节有限读取、异常关闭与配置优先级、每 20 次写入的 PASSIVE checkpoint 节拍与读者阻塞时保存不失败；独立时间戳列往返、0/缺失/旧正文、冷重开与实际盖戳节点、50 轮有时间戳/25 轮无时间戳追加和历史冻结解除、真实 digest/正文变化、整体迁移与残缺拒绝；mock E2E 的默认 SQLite 冷恢复；升级核对七文件同基线 |
 | I2 | installer 的临时候选、检查后替换和清理 | `check-wrapper.mjs` 坏候选不覆盖；不宣称整个多文件安装有事务原子性 |
 | I3 | `lib/profile.js`、`lib/merge.js` 与 installer；精确历史跟随表达式、HMR required entry 与未完成结果保护 | wrapper 检查 CLI 迁移、用户附加条件/自定义表达式保留与幂等；runtime 检查锁/并发/回滚，以及 module-comparison、package-moved、pending 和重试成功；完整管理器安装需真机 |
-| I4 | `lib/defaults.js`、`lib/profile.js` 与 installer | wrapper 检查纯规则/CLI，runtime 检查实际 SettingsForms；真实 br 回执需网关 |
+| I4 | `lib/defaults.js`、`lib/profile.js` 与 installer；后台写入退出继承的 HMR 上下文，HMR 卸载交还事务后恢复 PI 预算，同进程新旧模块共享备份事务队列 | wrapper 检查纯规则/CLI，runtime 检查实际 SettingsForms；显式 0.3 `check-settings-hmr-host.mjs` 执行真实 HMR 队列、ConfigEditor 独占写入和 SettingsForms，覆盖首次启用、事件新增渠道、五项 PI 预算、显式 false/gzip、版本冲突、活配置 br、普通/HMR 卸载、在途写入、实例交接、跨模块慢写入及 claim 保护、队列清理与真正嵌套拒绝；真实 br 回执需网关 |
 | I5 | `scripts/restart.mjs` 与每个检查的资源清理 | `check-restart.mjs` 动态端口与实例替换；备用启动、看护和实际停机需真机 |
 
 0.1.219 的读取与运行时导入由 `scripts/read-bili-build.mjs` 区分：文本读取包含完整 chunks，实际导入复制完整模块树；不能将拼接文本当作单文件 ESM 运行时。代理补丁器在所有 helper 插入后统一接线编码回执、图片还原/上传重试、fork 时钟、trace/归档与 reasoning 元数据，全部文件语法检查通过后再写回。跨 chunk 的 fork timestamp 与 fold-trace 接线统一规范化 host 路径分隔符；`check-wrapper.mjs` 直接执行实际接线函数，验证 POSIX/Windows 产物一致、复用已有 import、字节幂等及旧 Windows 重复 import 负向对照。首次干净构建、重复补丁字节一致与检查调整的等价依据见 [0.1.219 基线审计](audits/2026-12-12-upstream-0.1.219.md)。
@@ -106,7 +108,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 
 1. 按根 [AGENTS.md](../AGENTS.md) 和 SPEC 第 7 节完整读规范，记录工作树、当前来源、候选完整提交与全部稳定条款。选定两个来源各自的版本，不直接覆盖唯一 vendor。
 2. 在独立目录检出选定 bili 提交，按其流程执行 `npm ci`、`npm run build`，记录提交、Node/npm 和构建命令。先看上游差异，再对候选运行 `node scripts/patch-bili-build.mjs <新目录>/dist/index.js` 和 `node scripts/patch-bili-agent.mjs <新目录>/dist/agent/dsh-native.js`。保留干净来源以便块修改后重新应用，客户端由 installer 合并时修改。
-3. 逐项核对 B1–B33 和 IMG-01–IMG-13，包括已废弃的图片行为以及仍受支持的图片预算、还原与 413 处理。排查每项跳过、缺锚点或行为变化。上游等价替代须记录对应提交及输入、配置、降级边界，保留稳定编号。
+3. 逐项核对 B1–B33 和 IMG-01–IMG-13，包括已废弃的图片行为以及仍受支持的图片预算、还原与 413 处理。IMG-10a 的 SF-25 / SF-26 按 SPEC 第 7 节单独核对包装代码、随包复制、3.5 MiB 默认/重置与批次回归，不能只审 vendor 差异。排查每项跳过、缺锚点或行为变化。上游等价替代须记录对应提交及输入、配置、降级边界，保留稳定编号。
 4. 若升级加速器，显式选定提交并传 `--accelerator <目录>`；省略优先本仓库 vendor，不等于自动升级。不得把来源功能记成本项目新增。
 5. 选定来源完整复制后构建候选：
 
@@ -114,6 +116,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
    node scripts/install.mjs --build --bili /path/to/new-bili --accelerator /path/to/accelerator
    node scripts/check-all.mjs --offline
    node scripts/check-all.mjs --host --host-modules /path/to/dsh/node_modules
+   node scripts/check-all.mjs --host --host-modules /path/to/dsh-030/node_modules --host-version 0.3.0-rc.1
    node scripts/check-e2e-mock.mjs --bili /path/to/new-bili
    git diff --check
    ```
@@ -121,6 +124,8 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
    显式 bili 输入须满足 installer 的兼容补丁/文件检查；不改输入目录。核对清单、build-info、agent、client、层和 dist 属于同一基线。重打后比较最终字节并再次应用验证幂等，检查独立 `--out` 结果与根产物一致。修改模板/组合层规则也须重建。
 
    历史故障回归按 SPEC 第 7 节保留。[连续空工具结果故障](audits/2026-11-15-snapshot-tool-seam.md) 对应 B8/B10/B22，检查入口为 `scripts/check-views.mjs` 和 `scripts/check-preflight.mjs`，均已纳入 `check-all.mjs --offline`。[PR 检查](../.github/workflows/check.yml) 和 [发布工作流](../.github/workflows/release.yml) 在构建后运行同一入口；后续合并须核对这些用例仍覆盖最终产物。
+
+   [PI 图片批次故障](audits/2026-12-16-pi-image-offload-0.9.3.md) 对应 IMG-10a / SF-25 / SF-26。每次更新任一来源都要确认 `check-image-budget.mjs`、`check-image-offload.mjs`、真实宿主的 image-budget/image-offload 检查仍覆盖最终候选，installer 仍复制 `lib/image-offload.js` 并计入构建标识，包装入口仍安装恢复监听器，卡片默认及重置仍为 3584 KiB。当前精确 host 基线分别为 alpha.4 和 rc.1，上述两个目录须分别准备真实模块；不得拿同一目录冒充两版，缺依赖须记为未运行。候选的纯字节 N=1 → 15、数量/混合与两批、不足一批、摘要、连续追加/冷重放、备份迁移/卸载恢复必须通过。更新 DSH 自身时还须执行 [新版功能复核](#后续-dsh-版本的图片功能复核)，再登记支持。上游等价替代先固定提交并完成同等功能验证，不能以字段存在、锚点命中或版本变化删除本地修复和回归。
 
    I1 的 SQLite WAL 头修复及 Node 版本兼容的存储深度保护须保留实际产物回归：`check-storage.mjs` 对最终 dist 执行 6000 层消息诊断，再在有写事务的真实 WAL 数据库、rollback 数据库、大文件、短文件、读失败和不存在文件上执行 WAL helper，限制单次只读 100 字节并核对句柄关闭；配置表及 mock E2E 分别验证默认、显式选择与冷恢复。该检查同时接入 installer 的替换前验收。
 6. 按全部 B/W/I/IMG/PCK 条款记录保留、等价替代、需求变更或偏差。先修复已知偏差，再提交；同步本文来源、实现历史、用户更新记录及审计。发布执行 [RELEASING.md](RELEASING.md)。
@@ -132,7 +137,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 | --- | --- | --- |
 | bili 代理 | `scripts/patch-bili-build.mjs`、`patches/*.block.js` | 重打/迁移后生成最终 dist，不能手改 dist |
 | bili native agent | `scripts/patch-bili-agent.mjs`、`patches/native-ws-headers.block.js` | 完整 factory 唯一锚点及语法/幂等校验后由 installer 生成；保留 WS init/protocol 形状 |
-| 包装宿主/血缘/配置 | `lib/index.js`、`fork-lineage.js`、`startup.js`、`merge.js`、`profile.js`、`defaults.js`、`version.js` | 构建、offline、相关 host；装机后宿主重载 |
+| 包装宿主/血缘/配置 | `lib/index.js`、`fork-lineage.js`、`startup.js`、`merge.js`、`profile.js`、`defaults.js`、`image-offload.js`、`version.js` | 构建、offline、相关 host；装机后宿主重载 |
 | 合并客户端 | `lib/client.template.js`、installer 的重写规则 | 构建生成 `lib/client.js`，不手改生成物 |
 | 组合层 | 选定 vendor 层与 installer 生成规则 | 重建并核对合并语义 |
 | 加速器账本兼容 | `scripts/patch-accelerator.mjs`、`patches/accelerator-ledger.*.js` | 保留精确旧片段，不兼容即拒绝；host ledger 检查 |
@@ -152,17 +157,19 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 | 精确 DSH 版本 | 验证来源 / 测试映射 | 覆盖边界 |
 | --- | --- | --- |
 | `0.2.3-alpha.2`、`0.2.3-alpha.4` | dsh.so 市场矩阵截至 2026-12-12 对上游 `billion-context@0.1.219` 的公开 L5 通过记录，见 [W9 历史审计](audits/2026-12-13-upstream-driven-compat-warning.md)；其中 alpha.4 另为默认 host 门禁基线 | 公开记录只证明上游原包的相应实测，不等于本定制包全部行为已验证，更不称官方认证 |
-| `0.3.0-rc.1` | 本定制版已有本地测试通过记录，见 [0.3 适配审计](audits/2026-12-14-dsh-030-compat-fixes.md)、[自有生命周期审计](audits/2026-12-15-own-lifecycle-fixes.md) 和 [会话 fallback 修复审计](audits/2026-12-15-session-fallback-fix.md)；显式 host 门禁执行 runtime/ledger、wrapper-compat、fork-host、compaction-host、image-budget-host | 真实宿主模块与隔离 I/O 回归不等于完整 DSH 应用、真实模型/网关或全部 UI 验收；既有安装记录也不证明本次新策略已安装，真实 UI、长期和断电恢复仍未完整验收 |
+| `0.3.0-rc.1` | 本定制版已有本地测试通过记录，见 [0.3 适配审计](audits/2026-12-14-dsh-030-compat-fixes.md)、[自有生命周期审计](audits/2026-12-15-own-lifecycle-fixes.md) 和 [会话 fallback 修复审计](audits/2026-12-15-session-fallback-fix.md)；显式 host 门禁执行 runtime/ledger、image-offload-host、wrapper-compat、fork-host、compaction-host、image-budget-host、settings-hmr-host | 真实宿主模块与隔离 I/O 回归不等于完整 DSH 应用、真实模型/网关或全部 UI 验收；既有安装记录也不证明本次新策略已安装，真实 UI、长期和断电恢复仍未完整验收 |
 
 命中该精确并集不显示版本提示；未知或未列入本插件已验证支持范围的版本显示“尚未验证/无法确认，不代表不兼容”的可关闭、非阻断提示，不拦截安装、启动或使用。UI 统一表达本插件已验证支持范围，不额外强调两类来源区别；来源与覆盖边界留在本维护记录。不外推 `0.2.3-alpha.3`、`0.3.0-rc.2`、`0.3.0` 正式版或连续区间。本次文档更新只登记策略和验收映射，不声称新增检查通过或安装完成。
 
 W9 由 native 所在宿主从实际入口解析并只读检查 `@deepseek-ai/dsh/package.json`，经子进程环境与既有 watcher 注册/心跳传给代理状态服务旁的只读 compatibility endpoint；CLI 保留有限本地查找降级。首次读取失败可恢复，存活宿主版本冲突时为未知，死亡宿主报告清除；不用 User-Agent、Electron 版本或产品版本猜测。用户确认按精确 DSH 版本与支持清单标识记住，清单变化须使旧确认失效并重新判定。SF-24 要求正常 heartbeat worker 同实例的首次未知可恢复：宿主重新读取真实 manifest 并更新 worker 报告，不依赖普通 Node worker 读取 ASAR；由 `check-dsh-runtime.mjs` 保留动态恢复、坏值保护和原生命周期回归。
 
-本插件根 `package.json#engines` 要求 Node `^22.19.0 || >=24.0.0`。支持并集变化不扩大维护命令的默认接受范围：`check-all.mjs --host` 默认精确基线仍为 `0.2.3-alpha.4`；仅显式 `--host-version 0.3.0-rc.1` 接受该精确样本，并追加 fork、preset、PI 独立预算、配置槽/重试码的真实宿主模块回归。未指定参数不会自动接受 rc.1 或其他版本；alpha.2 属于产品支持并集也不意味着默认 host 门禁接受它。0.3 的既有实际结果与未覆盖边界见 [适配审计](audits/2026-12-14-dsh-030-compat-fixes.md) 及上表后续记录。默认 host 门禁固定验证 `@deepseek-ai/dsh@0.2.3-alpha.4` 与 Cordis `~4.2.0-alpha.3`（既有审计实际解析为 `4.2.0`），这是维护基线，不是支持并集的最高版本或连续范围声明，也不称官方认证。门禁必须固定精确版本，不能跟随会漂移的 npm `latest`；新增本地支持点前须明确精确版本、完成相应测试并记录覆盖边界，再同步 SPEC、提示清单和检查映射。GitHub Actions 的 host matrix 固定 `0.2.3-alpha.4` 与 `0.3.0-rc.1`，逐项显式传入 `--host-version`，后者执行全部 6 个宿主入口；默认命令仍保持 alpha.4。真实 DSH UI/整机行为仍需另行验收。
+本插件根 `package.json#engines` 要求 Node `^22.19.0 || >=24.0.0`。支持并集变化不扩大维护命令的默认接受范围：`check-all.mjs --host` 默认精确基线仍为 `0.2.3-alpha.4`；仅显式 `--host-version 0.3.0-rc.1` 接受该精确样本，并追加 fork、preset、PI 独立预算、配置槽/重试码的真实宿主模块回归。未指定参数不会自动接受 rc.1 或其他版本；alpha.2 属于产品支持并集也不意味着默认 host 门禁接受它。0.3 的既有实际结果与未覆盖边界见 [适配审计](audits/2026-12-14-dsh-030-compat-fixes.md) 及上表后续记录。默认 host 门禁固定验证 `@deepseek-ai/dsh@0.2.3-alpha.4` 与 Cordis `~4.2.0-alpha.3`（既有审计实际解析为 `4.2.0`），这是维护基线，不是支持并集的最高版本或连续范围声明，也不称官方认证。门禁必须固定精确版本，不能跟随会漂移的 npm `latest`；新增本地支持点前须明确精确版本、完成相应测试并记录覆盖边界，再同步 SPEC、提示清单和检查映射。GitHub Actions 的 host matrix 固定 `0.2.3-alpha.4` 与 `0.3.0-rc.1`，逐项显式传入 `--host-version`，均执行图片批次回归，后者共 8 个宿主入口；默认命令仍保持 alpha.4。真实 DSH UI/整机行为仍需另行验收。
 
 `check-all.mjs --host` 的版本检查只保护维护者误用旧缓存或错误宿主模块，服务于审计和 CI，不参与插件商店安装或 `scripts/install.mjs` 的普通安装路径。
 
-0.9.2 发布前补充 SF-22 / SF-23 永久回归：`check-image-budget.mjs` 验证已有备份、用户后改与失败提交后的最新恢复基线；`check-fork-host.mjs` 验证在途 fork 开始后新增 owner、销毁原 owner 的交接，以及末 owner 停止注入。实现与本轮实际结果见 [发布复核记录](audits/2026-12-13-upstream-driven-compat-warning.md)。`check-wrapper.mjs` 的 Windows installer 子检查有界上限为 120 秒，其他平台仍为 45 秒，候选检查和外层门禁不减少。
+0.9.2 发布前补充 SF-22 / SF-23 永久回归：`check-image-budget.mjs` 验证已有备份、用户后改与失败提交后的最新恢复基线；`check-fork-host.mjs` 验证在途 fork 开始后新增 owner、销毁原 owner 的交接，以及末 owner 停止注入。实现与当时实际结果见 [发布复核记录](audits/2026-12-13-upstream-driven-compat-warning.md)。当时 `check-wrapper.mjs` 的 Windows installer 子检查有界上限为 120 秒，其他平台为 45 秒。
+
+SF-27 让同进程备份事务按队列完成。2026-12-17 的完整候选构建耗时 43.4 秒，安装器还需复制和迁移，非 Windows 的 45 秒总时限两次在候选编码自检期间超时。现将该安装器总时限设为 90 秒，Windows 保持 120 秒；全部候选检查、分项时限和外层 20 分钟门禁保留。实际重跑结果见 [HMR 审计](audits/2026-12-17-settings-hmr-defaults.md)。
 
 首次接手：
 
@@ -185,14 +192,20 @@ node scripts/check-all.mjs --offline
 
 | 入口 | 范围 | 环境要求 |
 | --- | --- | --- |
-| `node scripts/check-all.mjs --offline` / `npm run check` | 23 个入口（含 DSH 内核版本、launcher 传递、包装包配置寻址/重试码及 fork 独立单元回归），覆盖文档/条款、版本、views、大历史 fork 证明及继承、折叠续轮、折叠边界矩阵、客户端折叠兜底、压缩闸门、图片及宿主退役兜底、图像卡与宿主预算、UX、preflight、storage、引用完整性、smoke、outbound-encoding、restart、wrapper 和完整 mock E2E | 无用户 profile/真实模型/外网访问；会开本机端口、临时 SQLite/配置和模拟 HTTP/SSE/WS 网关，并使用系统编码器 |
-| `node scripts/check-all.mjs --host --host-modules /path/to/dsh/node_modules` | runtime、ledger-runtime | 固定使用 `@deepseek-ai/dsh@0.2.3-alpha.4`（Cordis 声明 `~4.2.0-alpha.3`，本轮解析 `4.2.0`）；入口会先核对 `@deepseek-ai/dsh/package.json`，版本不符会立即报错；真实 DSH 的 Cordis/Loader/Settings/Storage/atomic-write 等模块；Node `registerHooks` 所需版本见 engines；缺模块是未运行或失败，不是通过 |
-| `node scripts/check-all.mjs --host --host-modules /path/to/dsh/node_modules --host-version 0.3.0-rc.1` | 原 runtime/ledger 与新增 wrapper-compat、fork-host、compaction-host、image-budget-host，共 6 个入口 | 仅接受精确 `0.3.0-rc.1`；真实模块、隔离文件/JSONL 与 mock I/O，不运行应用或真实模型，不替代 native 文件锁争用和整机 UI |
+| `node scripts/check-all.mjs --offline` / `npm run check` | 24 个入口（含 DSH 内核版本、launcher 传递、包装包配置寻址/重试码、fork 独立单元和图片批次回归），覆盖文档/条款、版本、views、大历史 fork 证明及继承、折叠续轮、折叠边界矩阵、客户端折叠兜底、压缩闸门、图片及宿主退役兜底、图像卡与宿主预算、UX、preflight、storage、引用完整性、smoke、outbound-encoding、restart、wrapper 和完整 mock E2E | 无用户 profile/真实模型/外网访问；会开本机端口、临时 SQLite/配置和模拟 HTTP/SSE/WS 网关，并使用系统编码器 |
+| `node scripts/check-all.mjs --host --host-modules /path/to/dsh/node_modules` | runtime、ledger-runtime、image-offload-host，共 3 个入口 | 固定使用 `@deepseek-ai/dsh@0.2.3-alpha.4`（Cordis 声明 `~4.2.0-alpha.3`，历史审计解析 `4.2.0`，实际复核版本另记）；入口会先核对 `@deepseek-ai/dsh/package.json`，版本不符会立即报错；真实 DSH 的 Cordis/Loader/Settings/Storage/atomic-write、PI 与图片 projection 等模块；Node `registerHooks` 所需版本见 engines；缺模块是未运行或失败，不是通过 |
+| `node scripts/check-all.mjs --host --host-modules /path/to/dsh/node_modules --host-version 0.3.0-rc.1` | 原 runtime/ledger、image-offload-host 与 wrapper-compat、fork-host、compaction-host、image-budget-host、settings-hmr-host，共 8 个入口 | 仅接受精确 `0.3.0-rc.1`；真实模块、隔离文件/JSONL 与 mock I/O，不运行应用或真实模型，不替代 native 文件锁争用和整机 UI |
 | 真实 DSH | UI、整机重载、冷加载/切模型、模型/网关与缓存 | 单独授权和记录；不作为离线自动检查的隐含结论 |
 
 macOS 图片编码用 `/usr/bin/sips`；Windows 用 PowerShell `System.Drawing`；其他平台按 PATH 探测 ImageMagick。没有后端可跳过压缩，但有后端而编码失败必须报失败。CI 在 Ubuntu 的 Node 22/24、Windows/macOS 的 Node 24 检查最终构建，源码统一 LF。
 
-host 参数是实际宿主模块目录，也可用 `DSH_HOST_MODULES`。模块打包在 Electron ASAR 时只能按有限依赖范围只读提取到任务临时目录，不能修改应用、启动它或读用户数据库。两个 host 脚本开头说明实际模块和替身边界，不限定操作系统。
+host 参数是实际宿主模块目录，也可用 `DSH_HOST_MODULES`。模块打包在 Electron ASAR 时只能按有限依赖范围只读提取到任务临时目录，不能修改应用、启动它或读用户数据库。各 host 脚本开头说明实际模块和替身边界，不限定操作系统。
+
+### 后续 DSH 版本的图片功能复核
+
+每次准备适配新版 DSH，先锁定该应用实际内核或已发布 npm 包的精确版本，在隔离目录准备其真实模块。先执行 `node scripts/check-image-offload-host.mjs --host-modules /path/to/new-dsh/node_modules`，核验 PI 的数量字段、编码/体积预算、错误码、恢复入口与原生 projection；同时执行 `check-image-budget-host.mjs` 核验五项字段及卸载恢复。两项均不得因旧接口变化直接跳过，也不得把自写等价函数当成真实新宿主。
+
+若接口改变，先适配生产代码和测试，使同等正反场景通过，再把精确版本加入 `check-all.mjs` 的显式 host 允许范围和 CI matrix，执行该版本完整 host 门禁及完整 offline 门禁。最后记录覆盖边界，更新 SPEC/W9 的已验证清单；不能只更新版本提示或依赖范围。若新版已原生保证纯字节超限的批次，先证明配置同步和一次标准退役等价，再撤销本地恢复处理，保留故障回归。真实 DSH 安装后的设置、生效与实际会话观察单独据实记录。
 
 ### 构建与安装参数
 

@@ -53,6 +53,8 @@ jobs:
       # The host checks need the real DSH runtime (cordis services, settings and
       # the atomic writer). Pin both maintained baselines instead of a developer
       # machine or npm latest; each matrix entry checks its exact host version.
+      # Every maintained host also runs the real PI image-offload regression;
+      # a new DSH matrix entry must preserve this functional check.
       - name: Install the published DSH host modules
         run: |
           mkdir -p "$RUNNER_TEMP/dsh-host"

@@ -23,6 +23,7 @@ import { DSH_COMPATIBILITY_RUNTIME_MARKERS, NATIVE_WS_HEADERS_MARKERS, patchBili
 import { readBiliBuild } from "./read-bili-build.mjs";
 import { assertDshRuntimeVersion } from "./check-dsh-runtime.mjs";
 import { checkContextSessionOwnership } from "./fixtures/context-session-ownership.mjs";
+import { checkConflictAdaptation } from "./fixtures/conflict-adaptation.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -566,6 +567,10 @@ export const assertDistUpstreamUx = (distPath) => {
     if (error.code !== "ENOENT") throw error;
   }
   const text = sourceFiles.map((file) => readFileSync(file, "latin1")).join("\n");
+  const conflictOwner = sourceFiles.map(file => readFileSync(file, "latin1"))
+    .find(source => source.includes("function formatConflictSection("));
+  assert(conflictOwner, "the candidate must carry conflict diagnostics");
+  console.log("  OK recovered ID adaptation: " + checkConflictAdaptation(text, conflictOwner) + " cases");
   const config = assertImageConfigKeys(text, "proxy");
   assertProxyConfigMigration(distPath, text, config);
   expectAbsent(text, [

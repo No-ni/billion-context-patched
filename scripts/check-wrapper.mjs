@@ -17,9 +17,10 @@ import { hasPublishedUpdate } from "../lib/version.js";
 import { assertUpstreamUx } from "./check-upstream-ux.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
-// Each install runs the complete candidate checks; Windows runner I/O can exceed
-// 45 seconds even when the same candidate already passed its first build.
-const INSTALL_TIMEOUT = process.platform === "win32" ? 120000 : 45000;
+// Each install runs the complete candidate checks, including serialized backup
+// lock regressions, before copying the package and migrating the profile. The
+// total needs headroom beyond a 45-second build; per-check limits stay intact.
+const INSTALL_TIMEOUT = process.platform === "win32" ? 120000 : 90000;
 
 // Exercise the actual split linker with both host path conventions. Existing
 // imports must be extended, not duplicated, when a helper gains a new consumer.

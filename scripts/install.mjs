@@ -283,6 +283,10 @@ if (!dryRun && !argv.includes("--skip-smoke") && smokeTarget) {
       stdio: "inherit", timeout: 30000,
       env: { ...process.env, ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
     });
+    execFileSync(process.execPath, [join(here, "check-image-offload.mjs")], {
+      stdio: "inherit",
+      env: { ...process.env, ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
+    });
     // The merged client and the patched agent are not built yet at this stage:
     // this call validates the proxy alone, and the next one validates the staged
     // native agent. check-wrapper covers all three once the package exists.
@@ -629,7 +633,7 @@ const wrapperFiles = [
   [join(wrapperDir, "lib", "index.js"), readFileSync(join(here, "..", "lib", "index.js"), "utf8")],
   [join(wrapperDir, "lib", "fork-lineage.js"), readFileSync(join(here, "..", "lib", "fork-lineage.js"), "utf8")],
   [join(wrapperDir, "lib", "merge.js"), readFileSync(join(here, "..", "lib", "merge.js"), "utf8")],
-  ...["startup.js", "profile.js", "defaults.js", "version.js"].map((file) => [join(wrapperDir, "lib", file), readFileSync(join(here, "..", "lib", file), "utf8")]),
+  ...["startup.js", "profile.js", "defaults.js", "image-offload.js", "version.js"].map((file) => [join(wrapperDir, "lib", file), readFileSync(join(here, "..", "lib", file), "utf8")]),
   [join(wrapperDir, "lib", "upstream.js"), upstreamModule],
   [join(wrapperDir, "lib", "client.js"), mergedClient],
   [join(wrapperDir, "dsh.bundle.patch.yml"), wrapperLayer],
