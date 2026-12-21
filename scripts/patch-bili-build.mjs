@@ -47,6 +47,7 @@ import { uniqueBlockSpan } from "./patch-bili-client.mjs";
 import { patchForkWire } from "./patch-fork-wire.mjs";
 import { patchConflictAdaptation } from "./patch-conflict-adaptation.mjs";
 import { patchStorageTimestamps } from "./patch-storage-timestamps.mjs";
+import { removeImageRestoration, patchHostImageRetirement } from "./patch-host-image-retirement.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
 const splitMode = process.argv[2] === "--split-dir";
@@ -535,7 +536,7 @@ if (text.includes(clientFoldStart)) {
 editFunction("client-fold logging", "legacyFor", body => editInside("client-fold logging", body,
   'deps.log?.("debug",`[snapshot-render] legacy fallback (${reason})`);',
   'if(reason!=="block-unanchored")deps.log?.("debug",`[snapshot-render] legacy fallback (${reason})`);'));
-const clientFoldLanes = [...text.matchAll(/maybeSnapshotView\(session,msgs,\{sessionId,pluginMode,log:log2\}\)[\s\S]*?(?=const foldCoveredBefore=)/g)];
+const clientFoldLanes = [...text.matchAll(/maybeSnapshotView\(session,msgs,\{sessionId,pluginMode,log:log2(?:,hostImageRetirement:__biliRetirement)?\}\)[\s\S]*?(?=const foldCoveredBefore=)/g)];
 if (clientFoldLanes.length !== 4) throw new Error("client-fold: expected four render lanes");
 for (const [lane] of clientFoldLanes) {
   const estimates = lane.match(/const\{tokens:tokenCount,source:tokenCountSource\}=effectiveTokenCount\(session,renderMsgs,[^;]+\);/g);
@@ -703,7 +704,7 @@ if (text.includes(CONFIG_KEYS_PATCHED)) {
   console.log("image budget config keys: already patched");
 } else if (text.includes(CONFIG_KEYS_LEGACY)) {
   replaceOnce("image budget config keys", CONFIG_KEYS_LEGACY, CONFIG_KEYS_PATCHED);
-  console.log("image budget config keys: patched (image restore switch)");
+  console.log("image budget config keys: patched (obsolete restore key is ignored)");
 } else if (text.includes(CONFIG_KEYS_ANCHOR)) {
   replaceOnce("image budget config keys", CONFIG_KEYS_ANCHOR, CONFIG_KEYS_PATCHED);
   console.log("image budget config keys: patched");
@@ -743,8 +744,6 @@ const IMAGE_CARD_COPY_ZH = {
   "cfg.image_max_request_hint": "默认 20 张；超过后宿主会把最早的图片改成占位说明，避免原始请求体持续变大。",
   "cfg.image_offload_quantum": "每次退役的图片数",
   "cfg.image_offload_quantum_hint": "默认 10 张；PI 的数量或体积超限都按此批次退役，现存图片不足一批时取实际数量；不能大于图片上限。",
-  "cfg.image_restore": "还原宿主退役的图片",
-  "cfg.image_restore_hint": "默认开启。宿主把超过上限的图片换成占位说明后，代理在发送前把占位换回退役前的原始图片，上游前缀因此保持不变、缓存继续命中；取不到原始字节时保留占位。",
   "cfg.image_budget_invalid": "请输入正整数，且每次退役数量不能大于图片上限",
   "cfg.image_reset": "恢复默认",
   "cfg.image_restored": "已恢复默认值，记得保存"
@@ -762,8 +761,6 @@ const IMAGE_CARD_COPY_EN = {
   "cfg.image_max_request_hint": "Defaults to 20. Above the limit, the host replaces the oldest images with placeholders so the original request body cannot keep growing.",
   "cfg.image_offload_quantum": "Images retired per step",
   "cfg.image_offload_quantum_hint": "Defaults to 10. PI count and byte overflows both retire batches, capped by retained images; this cannot exceed the image limit.",
-  "cfg.image_restore": "Restore images retired by the host",
-  "cfg.image_restore_hint": "On by default. When DSH replaces over-limit images with placeholders, the proxy puts the original pre-offload images back before sending, so the upstream prefix stays unchanged and the prompt cache keeps hitting; placeholders stay when the bytes are unknown.",
   "cfg.image_budget_invalid": "Enter positive whole numbers; the retirement count cannot exceed the image limit",
   "cfg.image_reset": "Restore defaults",
   "cfg.image_restored": "Defaults restored; remember to save"
@@ -1349,57 +1346,11 @@ editFunction("SQLite WAL header", "dbFileIsAlreadyWal", body => {
   return patched;
 });
 
-// ── 22. host image offloads keep the wire prefix, an upload-limit 413 folds once ──
-// DSH retires images inside dsh-compaction-image-offload before the adapter opens
-// a socket: the request leaves with "[image omitted to fit request image limits; ...]"
-// and every provider prefix starting at that image is rebuilt, so the prompt cache
-// misses on the whole tail. The bytes of the pre-offload request version are still on
-// the wire of earlier requests; remembering them lets the proxy put the exact same
-// text+image parts back, which keeps the prefix byte-identical without touching the
-// stored history. A provider-side 413 that names an upload size limit is not a
-// context overflow, so it also gets one bounded compression round before giving up.
-const IMAGE_RESTORE_BLOCK = readFileSync(join(here, "patches", "image-restore.block.js"), "latin1").replace(/\s+$/, "");
-const IMAGE_RESTORE_BEGIN = "// <bili-image-restore>";
-const IMAGE_RESTORE_END = "// </bili-image-restore>";
-if (/[^\x00-\x7e]/.test(IMAGE_RESTORE_BLOCK)) throw new Error("image restore block: non-ASCII bytes would be mangled by the latin1 write; keep them escaped");
-if (text.includes(IMAGE_RESTORE_BEGIN)) {
-  const start = text.indexOf(IMAGE_RESTORE_BEGIN);
-  const end = text.indexOf(IMAGE_RESTORE_END);
-  if (end <= start) throw new Error("image restore block: markers are out of order");
-  const current = text.slice(start, end + IMAGE_RESTORE_END.length);
-  if (current === IMAGE_RESTORE_BLOCK) {
-    console.log("image restore block: already patched");
-  } else {
-    text = text.slice(0, start) + IMAGE_RESTORE_BLOCK + text.slice(end + IMAGE_RESTORE_END.length);
-    changed = true;
-    console.log("image restore block: updated");
-  }
-} else {
-  replaceOnce("image restore block", FETCH_ANCHOR, IMAGE_RESTORE_BLOCK + "\n" + FETCH_ANCHOR);
-  console.log("image restore block: patched");
-}
-const RESTORE_SEND_OLD = 'typeof wireBody==="string"){const shed=await shedEgressIfOverBudget(';
-const RESTORE_SEND_NEW = 'typeof wireBody==="string"){const restoredBody=__biliRestoreHostOffloads(wireBody,prepared,log2);if(restoredBody!==wireBody){outboundCopyRewritten=true;invalidateSeparatorOwnership();wireBody=restoredBody}const shed=await shedEgressIfOverBudget(';
-if (text.includes(RESTORE_SEND_NEW)) {
-  console.log("image restore send: already patched");
-} else if (splitMode) {
-  const initial = '}}applyResign(headers,wireBody)}const wireBytes=';
-  const restored = '}}if(typeof wireBody==="string"){const restoredBody=__biliRestoreHostOffloads(wireBody,prepared,log2);if(restoredBody!==wireBody){outboundCopyRewritten=true;invalidateSeparatorOwnership();wireBody=restoredBody}}applyResign(headers,wireBody)}const wireBytes=';
-  if (!text.includes(restored)) {
-    if (text.split(initial).length !== 2) throw new Error("image restore send: official initial egress changed");
-    replaceOnce("image restore send", initial, restored);
-  }
-} else {
-  replaceOnce("image restore send", RESTORE_SEND_OLD, RESTORE_SEND_NEW);
-  console.log("image restore send: patched");
-}
-const RESTORE_RETRY_OLD = 'const finalizeEgress=async variant=>{headers=__biliPlaintextHeaders(headers);const transformed=await runEgress(variant,"retry",headers);applyResign(headers,transformed);return v1Wrap(transformed)};';
-const RESTORE_RETRY_NEW = 'const finalizeEgress=async variant=>{headers=__biliPlaintextHeaders(headers);const transformed=__biliRestoreHostOffloads(await runEgress(variant,"retry",headers),prepared,log2);applyResign(headers,transformed);return v1Wrap(transformed)};';
-if (text.includes(RESTORE_RETRY_NEW)) {
-  console.log("image restore retry send: already patched");
-} else {
-  replaceOnce("image restore retry send", RESTORE_RETRY_OLD, RESTORE_RETRY_NEW);
-  console.log("image restore retry send: patched");
+// 22. Follow the host image projection; upload-limit recovery is independent.
+{
+  const next = removeImageRestoration(text, FETCH_ANCHOR);
+  if (next !== text) { text = next; changed = true; }
+  console.log("host image restoration: removed; upload-limit recovery retained");
 }
 const UPLOAD_413_ANCHOR = "else if(overflowInfo.isOverflow){";
 const OVERFLOW_REFOLD_RESET_ANCHOR = "pendingForward.prepared=next.prepared;return next}:void 0;";
@@ -1745,9 +1696,9 @@ if (splitMode) {
   for (let i = 0; i < parts.length; i++) {
     if (i !== encoder && /\b__biliSendEncStats\b/.test(parts[i])) addBindings(encoder, i, ["__biliSendEncStats"]);
   }
-  const image = parts.findIndex(part => part.includes("function __biliRestoreHostOffloads("));
-  if (image < 0) throw new Error("image restore: helper owner missing");
-  const imageNames = ["__biliRestoreHostOffloads", "__biliUploadLimitReject", "__biliUploadRefoldTarget"];
+  const image = parts.findIndex(part => part.includes("function __biliUploadLimitReject("));
+  if (image < 0) throw new Error("upload limit: helper owner missing");
+  const imageNames = ["__biliUploadLimitReject", "__biliUploadRefoldTarget"];
   for (let i = 0; i < parts.length; i++) {
     if (i !== image) addBindings(image, i, imageNames.filter(name => new RegExp("\\b" + name + "\\b").test(parts[i])));
   }
@@ -1933,6 +1884,10 @@ text = forkWire.text;
 changed ||= forkWire.changed;
 console.log("fork wire comparability: " + (forkWire.changed ? "patched" : "already patched"));
 
+{
+  const next = patchHostImageRetirement(text);
+  if (next !== text) { text = next; changed = true; }
+}
 linkSplitHelpers();
 
 // Split chunks may retain the pre-existing trace declaration after the new
@@ -1954,7 +1909,10 @@ if (changed) {
     }
     const pckPart = parts.findIndex(part => part.includes("rebuilt.prompt_cache_key=__biliForkPck(session)"));
     if (pckPart >= 0 && !parts[pckPart].includes("function __biliForkPck(")) {
-      const pckAt = parts[pckPart].indexOf("async function prepareOpenai(");
+      // Keep the old split build's ordering when the retirement helper is new:
+      // clean rebuilds and fixed 0.9.3 migrations must produce the same bytes.
+      const retirementAt = parts[pckPart].indexOf("// <bili-host-image-retirement>");
+      const pckAt = retirementAt >= 0 ? retirementAt : parts[pckPart].indexOf("async function prepareOpenai(");
       if (pckAt >= 0) {
         parts[pckPart] = parts[pckPart].slice(0, pckAt) + splitPckBridge + parts[pckPart].slice(pckAt);
         console.log("split prompt-cache bridge: colocated fork key helper with caller");

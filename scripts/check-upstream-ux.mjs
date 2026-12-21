@@ -94,6 +94,10 @@ const assertProxyConfigMigration = (distPath, text, config) => {
   const split = existsSync(chunkDir);
   const path = split ? join(dir, "dist", "index.js") : join(dir, "index.js");
   const run = () => spawnSync(process.execPath, split ? [patcher, "--split-dir", dirname(path)] : [patcher, path], { encoding: "utf8", timeout: 30000 });
+  const failure = (label, result) => label + ": " + JSON.stringify({
+    status: result.status, signal: result.signal, error: result.error?.message,
+    stderr: result.stderr, stdoutTail: result.stdout?.slice(-2000),
+  });
   const readTree = (root, prefix = "", into = new Map()) => {
     for (const entry of readdirSync(prefix === "" ? root : join(root, prefix), { withFileTypes: true })) {
       const rel = prefix === "" ? entry.name : prefix + "/" + entry.name;
@@ -121,7 +125,7 @@ const assertProxyConfigMigration = (distPath, text, config) => {
     for (const [label, registry] of fixtures) {
       mutateRegistry(registry);
       let result = run();
-      assert.equal(result.status, 0, label + " migration failed: " + result.stderr);
+      assert.equal(result.status, 0, failure(label + " migration failed", result));
       if (split) assert.deepEqual(readTree(dirname(path)), original, label + " migration must produce the checked candidate byte-for-byte");
       else {
         const migrated = readFileSync(path, "latin1");
@@ -129,7 +133,7 @@ const assertProxyConfigMigration = (distPath, text, config) => {
       }
       const migrated = split ? readTree(dirname(path)) : readFileSync(path, "latin1");
       result = run();
-      assert.equal(result.status, 0, label + " second application failed: " + result.stderr);
+      assert.equal(result.status, 0, failure(label + " second application failed", result));
       if (split) assert.deepEqual(readTree(dirname(path)), migrated, label + " migration must be idempotent");
       else assert.equal(readFileSync(path, "latin1"), migrated, label + " migration must be idempotent");
     }

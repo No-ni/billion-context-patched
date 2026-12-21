@@ -10,6 +10,8 @@
 - `openai-reasoning-replay.block.js`：B32，OpenAI 全量重发移除旧推理时逐项核对有序历史，渲染、覆盖对账与边界判断共用核验证据；快速路径续轮同样执行核验，重放的宿主 ID 以引用别名保留。
 - `fork-wire-comparability.block.js`：B33，延迟解析的大历史按原始消息跨度核验，证明版本更新同哈希旧判定；`scripts/patch-fork-wire.mjs` 由 proxy/native 两个补丁器共用。
 - `fork-timestamps.block.js`：B7，实际继承前缀、子消息首次出现及低于父高水位的可见时间证明；克隆和持久化入口由步骤 7 修改。
+- `host-image-retirement.block.js` / `host-image-retirement-view.block.js`：B28/B29/B32，证明当前宿主退役投影并保持 core/ref 与原块覆盖，不恢复像素；工具 run 联合核对独立载体和 PI 固定纯文本过渡消息，用户/工具共用完整原生说明、占位与 JSON 名称/路径解析。由 `scripts/patch-host-image-retirement.mjs` 统一修改四协议 prepare、当前行渲染与内部空行过滤，并保留 Responses 拆段/出站文本中的附加字段；普通助手、非原生后缀和未知 Responses 侧车仍拒绝特殊复用，生成 occurrence 超出安全整数时有界拒绝。
+- `upload-limit.block.js`：IMG-13，保留上传超限的有界压缩重试；IMG-12 还原及缓存已按 2026-12-20 用户要求删除。
 - `image-card.*.block.js`：B17，配置页里的 DSH 原生图片预算卡（仅五项数字；B12–B15 已于 0.7.5 删除）。
 - `stream-errors.block.js`：B21，真实流、循环与 WebSocket sink 的中文错误及独立诊断详情。
 - `native-ws-headers.block.js`：native agent 的 WS 权威会话请求头，以 case-insensitive set 覆盖旧标记；由 `patch-bili-agent.mjs` 解析完整 factory 后施加。
@@ -30,6 +32,8 @@ node scripts/check-views.mjs /path/to/new-bili/dist/index.js
 node scripts/check-fork-wire.mjs /path/to/new-bili/dist/index.js /path/to/new-bili/dist/agent/dsh-native.js
 node scripts/check-e2e-mock.mjs --bili /path/to/new-bili --fork-only
 node scripts/check-image-card.mjs /path/to/new-bili/dist/index.js
+node scripts/check-host-image-retirement.mjs /path/to/new-bili/dist/index.js
+node scripts/check-e2e-mock.mjs --bili /path/to/new-bili --images-only
 node scripts/check-image-budget.mjs
 node scripts/check-upstream-ux.mjs /path/to/new-bili/dist/index.js
 node scripts/check-preflight.mjs /path/to/new-bili/dist/index.js

@@ -30,6 +30,10 @@
 - 先构建候选，再检查最终生成物；统一入口为 `node scripts/check-all.mjs --offline`。host 检查显式提供 `--host-modules`，缺依赖必须报告未运行，不能算通过。禁止使用 `--skip-smoke` 绕过发布检查。
 - 历史故障回归也是合并验收对象，按 SPEC 第 7 节保留并验证；上游重构或等价替代后仍须有等价检查。B8/B10/B22 的故障证据与回归入口见 [连续空工具结果修复审计](docs/audits/2026-11-15-snapshot-tool-seam.md)。
 - IMG-10a / SF-25 / SF-26 是基线更新的必保留项：PI 五项预算同步、3.5 MiB 默认及重置、纯字节超限的批次恢复与旧三字段备份迁移，见 [图片批次审计](docs/audits/2026-12-16-pi-image-offload-0.9.3.md)。更新 bili、accelerator 或 DSH 时按 [维护流程](docs/MAINTENANCE.md#3-上游升级操作) 检查包装入口、`image-offload.js` 随包复制、完整 offline 和每个精确 host/CI 的永久回归；上游已支持数量批次不证明字节批次等价，替代后仍须保留稳定编号、来源和功能测试。
+- IMG-12 的像素还原与缓存已在 2026-12-20 按用户要求删除，不得从旧 vendor 恢复。跟随宿主退役的压缩块衔接须保留完整有序证明、当前占位、原块/引用、真实改写拒绝以及四协议/冷恢复回归，见 [退役衔接审计](docs/audits/2026-12-20-follow-host-image-retirement.md)。`check-host-image-retirement.mjs` 接入 installer 与完整 offline，原还原正向用例以不得还原的负向和衔接场景替代，IMG-10a/IMG-13 检查保持。
+- 工具图片须联合证明 PI 工具正文和独立图片载体，覆盖载体消失、wire 序号移动、追加载体重用生成 ID、冷恢复和再次压缩。退役证明返回保留的 canonical ID，不新增没有正文行的 `byRaw` 别名；实际代理/SQLite 回归必须核对 `bili_ref_body_status` 无新增缺行，不得仅保住摘要后忽略存储告警。
+- PI 的固定助手过渡消息仅在工具/图片联合证明中处理，普通助手或带侧车消息不允许省略。退役占位须匹配完整原生格式和 JSON 引号内的路径，不按第一个 `]` 截断；保留带括号/引号路径及非原生占位改写拒绝的回归，见 [边界复核](docs/audits/2026-12-21-retirement-edge-review.md)。
+- 原图片说明也须完整匹配原生格式，不能删除说明里的普通文字；引用身份按原生 JSON 名称与末尾附件 ID 解析，名称中出现 SHA 字符串仍是合法名称。Responses 的未知项/文本侧车须从拆段转换一直保留到出站，多段文本重建不能删除后段字段；生成 ID 的 occurrence 必须在安全整数范围内。保留真实代理负向、有界拒绝和连续分批矩阵，见 [证明复核](docs/audits/2026-12-21-retirement-proof-review.md)及[连续复核](docs/audits/2026-12-21-retirement-continuity-review.md)。
 - B22 的二次校正也须验证成功、提前拒绝、异常和断开后的持久化请求计数，以及重建后的图片预算；见 [0.6.9 发布复核](docs/audits/2026-11-15-release-0.6.9.md)。
 - I1 的 WAL 文件头识别、有限读取和句柄关闭也须保留回归；存储默认与显式选择、冷恢复的验收见 [主线整合审计](docs/audits/2026-11-15-upstream-integration.md)，入口为 `check-storage.mjs` 和 mock E2E。
 - 不要把机器上的配置写成插件默认值；用户明确要求的默认变更须先在 SPEC 决策记录登记。

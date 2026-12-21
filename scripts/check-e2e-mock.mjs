@@ -24,15 +24,17 @@ let bili = join(repo, "vendor/billion-context");
 let nativeOnly = false;
 let storageOnly = false;
 let forkOnly = false;
+let imagesOnly = false;
 for (let i = 0; i < arguments_.length; i++) {
   if (arguments_[i] === "--bili" && arguments_[i + 1]) bili = resolve(arguments_[++i]);
   else if (arguments_[i] === "--native-only") nativeOnly = true;
   else if (arguments_[i] === "--storage-only") storageOnly = true;
   else if (arguments_[i] === "--fork-only") forkOnly = true;
-  else if (arguments_[i] === "--help") { console.log("Usage: node scripts/check-e2e-mock.mjs [--bili <package directory|dist/index.js>] [--native-only|--storage-only|--fork-only]"); process.exit(0); }
+  else if (arguments_[i] === "--images-only") imagesOnly = true;
+  else if (arguments_[i] === "--help") { console.log("Usage: node scripts/check-e2e-mock.mjs [--bili <package directory|dist/index.js>] [--native-only|--storage-only|--fork-only|--images-only]"); process.exit(0); }
   else throw new Error("unknown argument: " + arguments_[i]);
 }
-assert([nativeOnly, storageOnly, forkOnly].filter(Boolean).length <= 1, "choose at most one E2E subset");
+assert([nativeOnly, storageOnly, forkOnly, imagesOnly].filter(Boolean).length <= 1, "choose at most one E2E subset");
 const entry = statSync(bili).isDirectory() ? join(bili, "dist/index.js") : bili;
 const pkg = dirname(dirname(entry));
 const candidate = readBiliBuild(entry, "utf8");
@@ -227,7 +229,11 @@ async function assertStorageMode(mode) {
   const response = await json(active.port, "/__bili/status"); assert.equal(response.status, 200, response.text);
   assert.equal(response.body.storage.requested, mode); assert.equal(response.body.storage.effective, mode); assert.equal(response.body.storage.degraded, false);
 }
-async function imageRestoreChecks() {
+async function imageRetirementChecks() {
+  const persistedImageRefs = cid => eventually(() => database(sessions, db => db.prepare(`
+    SELECT r.ref, c.bytes FROM refs AS r JOIN messages AS m ON m.session_id = r.session_id AND m.msg_id = r.raw_id
+      JOIN content AS c ON c.hash = m.content_hash WHERE r.session_id = ? AND m.retired_at IS NULL ORDER BY r.ord
+  `).all(cid).filter(row => /^m\d+$/.test(row.ref)).map(row => ({ ref: row.ref, ...JSON.parse(Buffer.from(row.bytes).toString()) })), true), "initial multimodal refs persisted: " + cid);
   const imageToken = (seed) => "sha256:" + createHash("sha256").update(seed).digest("hex");
   const imageHandle = (id) => "Image " + id + "; request preview 1x1px. It may be resized or re-encoded; source dimensions, format, and byte size may differ.";
   const offloadText = (id) => "[image omitted to fit request image limits; " + id + ". No local normalized image path is available; ask the user to attach it again if needed.]";
@@ -237,42 +243,34 @@ async function imageRestoreChecks() {
     { role: "user", content: [{ type: "text", text: marker + ": the earlier screenshot." }, { type: "text", text: imageHandle(id) }, { type: "image_url", image_url: { url: imageUrl([12, 34, 56]) } }] },
     { role: "assistant", content: "The earlier screenshot is in history." },
   ];
-  await check("a DSH host image offload keeps the previous wire bytes for the provider prefix", async () => {
+  await check("DSH image retirement stays retired even with an old enabled preference", async () => {
     await applyConfiguration({ ...baseConfiguration, imageRestoreHostOffload: true });
-    const cid = "e2e-image-restore", id = imageToken(cid), messages = liveImageMessages(id, "E2E_IMAGE_RESTORE_MARKER");
+    const cid = "e2e-image-retirement", id = imageToken(cid), messages = liveImageMessages(id, "E2E_IMAGE_RETIREMENT_MARKER");
     const first = await chat(cid, messages); assert.equal(first.status, 200, first.text);
-    const before = markerMessage("E2E_IMAGE_RESTORE_MARKER");
-    assert(Array.isArray(before.content) && before.content.some(part => part.type === "image_url"), "the first send must carry the image: " + JSON.stringify(before));
-    const offloaded = [messages[0], { role: "user", content: [{ type: "text", text: "E2E_IMAGE_RESTORE_MARKER: the earlier screenshot." }, { type: "text", text: offloadText(id) }] }, messages[2], { role: "user", content: "E2E_IMAGE_RESTORE_CONTINUE: continue with the earlier screenshot." }];
+    const before = markerMessage("E2E_IMAGE_RETIREMENT_MARKER");
+    assert(Array.isArray(before.content) && before.content.some(part => part.type === "image_url"));
+    const offloaded = [messages[0], { role: "user", content: [{ type: "text", text: "E2E_IMAGE_RETIREMENT_MARKER: the earlier screenshot." }, { type: "text", text: offloadText(id) }] }, messages[2], { role: "user", content: "Continue with the retired screenshot." }];
     const second = await chat(cid, offloaded); assert.equal(second.status, 200, second.text);
-    const after = markerMessage("E2E_IMAGE_RESTORE_MARKER");
-    assert.deepEqual(after.content, before.content, "the offloaded request must be re-sent with the exact previous text+image parts");
-    assert.match(proxyLog(), /\[image-restore\] put 1 host-offloaded image/);
+    const after = JSON.stringify(markerMessage("E2E_IMAGE_RETIREMENT_MARKER"));
+    assert(after.includes(offloadText(id)), "the native placeholder must stay on the wire");
+    assert(!after.includes("image_url"), "an old enabled preference cannot restore pixels");
+    assert.doesNotMatch(proxyLog(), new RegExp("\\[" + cid + "\\] \\[image-restore\\]"));
   });
-  await check("a joined-string host message restores only when its surrounding text matches", async () => {
+  await check("a joined multi-image offload sends only the current native placeholders", async () => {
     await applyConfiguration({ ...baseConfiguration, imageRestoreHostOffload: true });
-    const cid = "e2e-image-restore-string", id = imageToken(cid), messages = liveImageMessages(id, "E2E_IMAGE_RESTORE_STRING_MARKER");
+    const cid = "e2e-image-retirement-string", id = imageToken(cid), other = imageToken(cid + "-other");
+    const messages = liveImageMessages(id, "E2E_IMAGE_RETIREMENT_STRING_MARKER");
+    messages[1].content.push({ type: "text", text: imageHandle(other) }, { type: "image_url", image_url: { url: imageUrl([45, 67, 89]) } });
     const first = await chat(cid, messages); assert.equal(first.status, 200, first.text);
-    const before = markerMessage("E2E_IMAGE_RESTORE_STRING_MARKER");
-    assert(Array.isArray(before.content) && before.content.some(part => part.type === "image_url"), "the first send must carry the image");
-    // The OpenAI Chat path joins every text block of an offloaded message into
-    // one string before the request leaves the host; this is the form the real
-    // desktop client sends after an image is retired.
-    const joined = "E2E_IMAGE_RESTORE_STRING_MARKER: the earlier screenshot." + offloadText(id);
-    const offloaded = [messages[0], { role: "user", content: joined }, messages[2],
-      { role: "user", content: "E2E_IMAGE_RESTORE_STRING_CONTINUE: continue with the earlier screenshot." }];
+    const joined = ["E2E_IMAGE_RETIREMENT_STRING_MARKER: the earlier screenshot.", offloadText(id), offloadText(other)].join("\n");
+    const offloaded = [messages[0], { role: "user", content: joined }, messages[2], { role: "user", content: "Continue without retired pixels." }];
     const second = await chat(cid, offloaded); assert.equal(second.status, 200, second.text);
-    const after = markerMessage("E2E_IMAGE_RESTORE_STRING_MARKER");
-    // A changed message gets a fresh accelerator ref, so compare the visible
-    // text and image structure with the per-message refs ignored.
-    const visible = content => Array.isArray(content)
-      ? content.map(part => part?.type === "text" ? part.text.replace(/<acp\b[^>]*>[\s\S]*?<\/acp>\s*/g, "") : part?.type).join("|")
-      : content;
-    assert.equal(visible(after.content), visible(before.content), "the joined string must regain the cached text and image parts; before=" + JSON.stringify(before.content) + " after=" + JSON.stringify(after.content));
-    assert(Array.isArray(after.content) && after.content.some(part => part?.type === "image_url"), "the restored message must carry the image again");
-    assert.match(proxyLog(), /\[image-restore\] put 1 host-offloaded image/);
+    const after = JSON.stringify(markerMessage("E2E_IMAGE_RETIREMENT_STRING_MARKER"));
+    assert(after.includes(offloadText(id)) && after.includes(offloadText(other)));
+    assert(!after.includes("image_url"), "both retired occurrences must remain text");
+    assert.doesNotMatch(proxyLog(), new RegExp("\\[" + cid + "\\] \\[image-restore\\]"));
   });
-  await check("with the restore switch off the host placeholder stays on the wire", async () => {
+  await check("an obsolete disabled preference also leaves host placeholders on the wire", async () => {
     await applyConfiguration({ ...baseConfiguration, imageRestoreHostOffload: false });
     const cid = "e2e-image-restore-off", id = imageToken(cid), messages = liveImageMessages(id, "E2E_IMAGE_RESTORE_OFF_MARKER");
     const first = await chat(cid, messages); assert.equal(first.status, 200, first.text);
@@ -282,6 +280,249 @@ async function imageRestoreChecks() {
     assert(wire.includes("image omitted to fit request image limits"), "the placeholder must stay on the wire when the switch is off: " + wire);
     assert(!wire.includes("image_url"), "no image part may be re-added when the switch is off");
     await applyConfiguration(baseConfiguration);
+  });
+  await check("existing blocks survive image retirement, cold continuation and a later compression", async () => {
+    await applyConfiguration({ ...baseConfiguration,
+      rollout: { ...baseConfiguration.rollout, features: { ...baseConfiguration.rollout.features, pluginFullResendWatermark: true } } });
+    const cid = "e2e-image-retirement-fold", one = imageToken(cid), two = imageToken(cid + "-two");
+    const firstMarker = "IMAGE_RETIREMENT_COVERED", secondMarker = "IMAGE_RETIREMENT_UNCOVERED";
+    const summary = "IMAGE_RETIREMENT_EXISTING_SUMMARY", nextSummary = "IMAGE_RETIREMENT_LATER_SUMMARY";
+    const history = liveImageMessages(one, firstMarker);
+    history[1].content.push({ type: "text", text: imageHandle(two) }, { type: "image_url", image_url: { url: imageUrl([45, 67, 89]) } });
+    for (let i = 0; i < 12; i++) history.push({ role: i % 2 ? "assistant" : "user", content: "IMAGE_RETIREMENT_TEXT_" + i + ": " + "unchanged history ".repeat(20) });
+    const secondIndex = history.length;
+    history.push({ role: "user", content: [{ type: "text", text: secondMarker + ": a later occurrence of the same attachment." },
+      { type: "text", text: imageHandle(one) }, { type: "image_url", image_url: { url: imageUrl([12, 34, 56]) } }] },
+      { role: "assistant", content: null, tool_calls: [{ id: "image_retirement_tool", type: "function", function: { name: "inspect", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "image_retirement_tool", content: "IMAGE_RETIREMENT_TOOL_RESULT" },
+      { role: "user", content: "Freeze the history before image retirement." });
+    assert.equal((await chat(cid, history)).status, 200);
+    const snap = { sessionId: cid };
+    const refs = await persistedImageRefs(cid);
+    assert(refs.length > 20);
+    const firstFold = await tool(cid, "compress", { content: JSON.stringify([{ startId: refs[0].ref, endId: refs[4].ref, summary }]) });
+    assert.equal(firstFold.body.outcome, "applied", firstFold.text);
+    assert.equal((await chat(cid, history)).status, 200);
+    const beforeWire = gateway.http.at(-1).body.messages;
+    assert.equal(beforeWire.filter(message => JSON.stringify(message).includes(summary)).length, 1);
+    const saved = () => database(sessions, db => ({
+      blocks: db.prepare("SELECT block_id, active, payload_json FROM blocks WHERE session_id = ? ORDER BY ord").all(snap.sessionId)
+        .map(row => ({ id: row.block_id, active: row.active, ...JSON.parse(row.payload_json) })),
+      refs: new Map(db.prepare("SELECT raw_id, ref FROM refs WHERE session_id = ?").all(snap.sessionId).map(row => [row.raw_id, row.ref])),
+      metadata: JSON.parse(db.prepare("SELECT metadata_json FROM sessions WHERE session_id = ?").get(snap.sessionId).metadata_json),
+    }), true);
+    const before = saved(), logStart = proxyLog().length;
+    const retired = structuredClone(history);
+    retired[1].content = [firstMarker + ": the earlier screenshot.", offloadText(one), offloadText(two)].join("\n");
+    retired[secondIndex].content = [secondMarker + ": a later occurrence of the same attachment.", offloadText(one)].join("\n");
+    const first = [...retired, { role: "assistant", content: "The images are retired." }, { role: "user", content: "First continuation." }];
+    assert.equal((await chat(cid, first)).status, 200);
+    const oneWire = structuredClone(gateway.http.at(-1).body.messages);
+    assert.equal(oneWire.filter(message => JSON.stringify(message).includes(summary)).length, 1);
+    assert(!JSON.stringify(oneWire).includes("image_url"));
+    assert(JSON.stringify(oneWire).includes(offloadText(one)), "the uncovered occurrence must remain a placeholder");
+    const summaryAt = beforeWire.findIndex(message => JSON.stringify(message).includes(summary));
+    assert.deepEqual(oneWire.slice(0, summaryAt + 1), beforeWire.slice(0, summaryAt + 1), "retirement inside the block must preserve its summary prefix");
+    const second = [...first, { role: "assistant", content: "Continue after retirement." }, { role: "user", content: "Second continuation." }];
+    assert.equal((await chat(cid, second)).status, 200);
+    const twoWire = structuredClone(gateway.http.at(-1).body.messages);
+    assert.equal(JSON.stringify(twoWire.slice(0, oneWire.length)), JSON.stringify(oneWire), "the next append must keep the whole retired prefix");
+    await stopProxy(active, true); await startProxy();
+    const third = [...second, { role: "assistant", content: "Cold continuation." }, { role: "user", content: "After restart." }];
+    assert.equal((await chat(cid, third)).status, 200);
+    const threeWire = structuredClone(gateway.http.at(-1).body.messages), after = saved();
+    assert.equal(JSON.stringify(threeWire.slice(0, twoWire.length)), JSON.stringify(twoWire), "a cold restart must preserve the same prefix");
+    assert.deepEqual(after.blocks.map(block => [block.id, block.active, block.summary, block.effectiveMessageIds]),
+      before.blocks.map(block => [block.id, block.active, block.summary, block.effectiveMessageIds]));
+    for (const [id, ref] of before.refs) assert.equal(after.refs.get(id), ref, "old core refs must stay valid: " + id);
+    assert.equal(after.metadata.compactionBoundary, undefined);
+    const log = proxyLog().slice(logStart);
+    assert.match(log, /\[image-retirement\] accepted 3 host-offloaded occurrence/);
+    assert.doesNotMatch(log, /unannounced client history rewrite detected|native compaction boundary|block-unanchored|legacy fallback|\[image-restore\] put/);
+    // The later occurrence's original three refs must be compressible after
+    // retirement; it must not become a DEAD range or retire the older block.
+    const secondStart = refs.findIndex(message => message.text?.includes(secondMarker));
+    assert(secondStart >= 0, "the persisted later message must have a ref");
+    const start = secondStart;
+    const later = await tool(cid, "compress", { content: JSON.stringify([{ startId: refs[start].ref, endId: refs[start + 2].ref, summary: nextSummary }]) });
+    assert.equal(later.body.outcome, "applied", later.text); assert.doesNotMatch(later.text, /DEAD|client rewrote or dropped/);
+    assert.equal((await chat(cid, third)).status, 200);
+    const final = JSON.stringify(gateway.http.at(-1).body.messages);
+    assert(final.includes(summary) && final.includes(nextSummary)); assert(!final.includes("image_url"));
+    assert(final.includes("IMAGE_RETIREMENT_TOOL_RESULT"));
+    console.log("  image retirement evidence: 3 occurrences, existing summary prefix stable, append/restart prefixes identical, old refs retained, later compression applied");
+    await applyConfiguration(baseConfiguration);
+  });
+  await check("a covered image-only occurrence can retire while its duplicate reuses host IDs", async () => {
+    await applyConfiguration(baseConfiguration);
+    const cid = "e2e-image-retirement-duplicate-partial", id = imageToken(cid), url = imageUrl([12, 34, 56]);
+    const summary = "DUPLICATE_PARTIAL_SUMMARY: the first screenshot has been summarized in this block.";
+    const history = [{ role: "system", content: "You are the isolated partial image retirement assistant." },
+      { role: "user", content: [{ type: "text", text: imageHandle(id) }, { type: "image_url", image_url: { url } },
+        { type: "text", text: imageHandle(id) }, { type: "image_url", image_url: { url } }] },
+      { role: "assistant", content: "Both occurrences were seen." },
+      { role: "user", content: "DUPLICATE_PARTIAL_MARKER: keep the second occurrence live." }];
+    assert.equal((await chat(cid, history)).status, 200);
+    const refs = await persistedImageRefs(cid); assert(refs.length >= 6);
+    const folded = await tool(cid, "compress", { content: JSON.stringify([{ startId: refs[0].ref, endId: refs[1].ref, summary }]) });
+    assert.equal(folded.body.outcome, "applied", folded.text);
+    assert.equal((await chat(cid, history)).status, 200);
+    const before = structuredClone(gateway.http.at(-1).body.messages);
+    assert(JSON.stringify(before).includes(summary));
+    assert.equal(before.flatMap(message => Array.isArray(message.content) ? message.content : []).filter(part => part.type === "image_url").length, 1);
+    const logStart = proxyLog().length, partial = structuredClone(history);
+    partial[1].content = [{ type: "text", text: offloadText(id) }, ...partial[1].content.slice(2)];
+    assert.equal((await chat(cid, partial)).status, 200);
+    const after = gateway.http.at(-1).body.messages;
+    assert.deepEqual(after, before, "retirement inside the covered first occurrence must not change the live duplicate or the prefix");
+    const retained = await persistedImageRefs(cid);
+    for (const ref of refs) assert(retained.some(message => message.id === ref.id && message.ref === ref.ref), "original occurrence ref must survive: " + ref.ref);
+    const ownLog = proxyLog().slice(logStart).split("\n").filter(line => line.includes("[" + cid + "]")).join("\n");
+    assert.match(ownLog, /\[image-retirement\] accepted 1 host-offloaded occurrence/);
+    assert.doesNotMatch(ownLog, /legacy fallback|unannounced client history rewrite|native compaction boundary/);
+  });
+  for (const withBridge of [false, true]) await check("PI tool image carriers " + (withBridge ? "with the fixed assistant bridge " : "") +
+    "preserve blocks through partial/full retirement, a new carrier and cold compression", async () => {
+    await applyConfiguration(baseConfiguration);
+    const cid = "e2e-image-retirement-tool-carrier" + (withBridge ? "-bridge" : ""), first = imageToken(cid), second = imageToken(cid + "-second");
+    const firstUrl = imageUrl([12, 34, 56]), secondUrl = imageUrl([45, 67, 89]);
+    const normalizedAccess = id => " Normalized copy (read-only; may be resized or re-encoded): " +
+      JSON.stringify("/tmp/bili]images/" + id.slice(7) + ".png") +
+      " (640x480px, image/png). Source dimensions, format, and byte size may differ. Copy to a writable path ending in .png before editing.";
+    const toolHandle = id => withBridge ? "Image " + id + "; request preview 640x480px." + normalizedAccess(id) : imageHandle(id);
+    const omitted = id => withBridge ? "[image omitted to fit request image limits; " + id + "." + normalizedAccess(id) + "]" : offloadText(id);
+    const summary = "TOOL_CARRIER_EXISTING_SUMMARY", laterSummary = "TOOL_CARRIER_LATER_SUMMARY";
+    const history = [{ role: "system", content: "You are the isolated PI tool carrier retirement assistant." },
+      { role: "user", content: "TOOL_CARRIER_REQUEST: inspect two tool screenshots. " + "Keep these tool identities. ".repeat(20) },
+      { role: "assistant", content: null, tool_calls: [{ id: "carrier_call_1", type: "function", function: { name: "inspect", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "carrier_call_1", content: "TOOL_CARRIER_RESULT\n" + toolHandle(first) + "\n" + toolHandle(second) },
+      { role: "user", content: [{ type: "text", text: "Attached image(s) from tool result:" },
+        { type: "image_url", image_url: { url: firstUrl } }, { type: "image_url", image_url: { url: secondUrl } }] },
+      { role: "assistant", content: "The tool screenshots were inspected." }];
+    if (withBridge) history.splice(4, 0, { role: "assistant", content: "I have processed the tool results." });
+    const carrierAt = withBridge ? 5 : 4;
+    for (let i = 0; i < 12; i++) history.push({ role: i % 2 ? "assistant" : "user", content: "TOOL_CARRIER_HISTORY_" + i + ": " + "unchanged body ".repeat(20) });
+    assert.equal((await chat(cid, history)).status, 200);
+    const refs = await persistedImageRefs(cid), lastImage = refs.findLastIndex(message => message.imagePart === true);
+    assert(lastImage > 0);
+    const fold = await tool(cid, "compress", { content: JSON.stringify([{ startId: refs[0].ref, endId: refs[lastImage].ref, summary }]) });
+    assert.equal(fold.body.outcome, "applied", fold.text);
+    assert.equal((await chat(cid, history)).status, 200);
+    const beforeWire = structuredClone(gateway.http.at(-1).body.messages);
+    const blocks = () => database(sessions, db => db.prepare("SELECT block_id, active, payload_json FROM blocks WHERE session_id=? ORDER BY ord").all(cid)
+      .map(row => { const payload = JSON.parse(row.payload_json); delete payload.survivedCount; delete payload.generation;
+        return { id: row.block_id, active: row.active, payload }; }), true);
+    const beforeBlocks = blocks(), logStart = proxyLog().length;
+    const partial = structuredClone(history);
+    partial[3].content = "TOOL_CARRIER_RESULT\n" + omitted(first) + "\n" + toolHandle(second);
+    partial[carrierAt].content.splice(1, 1);
+    assert.equal((await chat(cid, partial)).status, 200);
+    assert.deepEqual(gateway.http.at(-1).body.messages, beforeWire, "a covered partial tool retirement preserves the whole wire");
+    const missingBodies = () => database(sessions, db => db.prepare("SELECT raw_id, ref FROM bili_ref_body_status WHERE session_id=? AND body_status='missing'").all(cid), true);
+    assert.deepEqual(missingBodies(), [], "retirement must not manufacture aliases without a stored body");
+    const retired = structuredClone(partial);
+    retired[3].content = "TOOL_CARRIER_RESULT\n" + omitted(first) + "\n" + omitted(second);
+    retired.splice(4, withBridge ? 2 : 1);
+    // This next live carrier is assigned the earlier carrier/image's generated
+    // IDs by the current host counter; it must receive its own new references.
+    retired.push({ role: "assistant", content: null, tool_calls: [{ id: "carrier_call_2", type: "function", function: { name: "inspect", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "carrier_call_2", content: "TOOL_CARRIER_NEW_RESULT\n" + toolHandle(first) },
+      ...(withBridge ? [{ role: "assistant", content: "I have processed the tool results." }] : []),
+      { role: "user", content: [{ type: "text", text: "Attached image(s) from tool result:" }, { type: "image_url", image_url: { url: firstUrl } }] });
+    assert.equal((await chat(cid, retired)).status, 200);
+    const retiredWire = structuredClone(gateway.http.at(-1).body.messages), summaryAt = beforeWire.findIndex(message => JSON.stringify(message).includes(summary));
+    assert(summaryAt >= 0);
+    assert.deepEqual(retiredWire.slice(0, summaryAt + 1), beforeWire.slice(0, summaryAt + 1));
+    assert.equal(retiredWire.flatMap(message => Array.isArray(message.content) ? message.content : []).filter(part => part.type === "image_url").length, 1);
+    const continued = [...retired, { role: "assistant", content: "New tool screenshot received." }, { role: "user", content: "Continue with stable tool references." }];
+    assert.equal((await chat(cid, continued)).status, 200);
+    const appendedWire = structuredClone(gateway.http.at(-1).body.messages);
+    assert.deepEqual(appendedWire.slice(0, retiredWire.length), retiredWire);
+    await stopProxy(active, true); await startProxy();
+    const cold = [...continued, { role: "assistant", content: "Cold tool continuation." }, { role: "user", content: "Compress the new tool image." }];
+    assert.equal((await chat(cid, cold)).status, 200);
+    assert.deepEqual(gateway.http.at(-1).body.messages.slice(0, appendedWire.length), appendedWire);
+    assert.deepEqual(blocks(), beforeBlocks);
+    assert.deepEqual(missingBodies(), [], "cold retirement must keep the reference body diagnostics clear");
+    const retained = await persistedImageRefs(cid);
+    for (const previous of refs) assert(retained.some(message => message.id === previous.id && message.ref === previous.ref), "original tool ref changed: " + previous.ref);
+    const newStart = retained.findIndex(message => message.text?.includes("TOOL_CARRIER_NEW_RESULT"));
+    const newImageAt = retained.findIndex((message, index) => index > newStart && message.imagePart === true);
+    assert(newStart >= 0 && newImageAt > newStart);
+    const later = await tool(cid, "compress", { content: JSON.stringify([{ startId: retained[newStart].ref, endId: retained[newImageAt].ref, summary: laterSummary }]) });
+    assert.equal(later.body.outcome, "applied", later.text); assert.doesNotMatch(later.text, /DEAD|client rewrote or dropped/);
+    assert.equal((await chat(cid, cold)).status, 200);
+    const final = JSON.stringify(gateway.http.at(-1).body.messages);
+    assert(final.includes(summary) && final.includes(laterSummary)); assert(!final.includes("image_url"));
+    assert.deepEqual(blocks()[0], beforeBlocks[0]);
+    assert.deepEqual(missingBodies(), [], "later compression must keep every reference body accounted for");
+    const ownLog = proxyLog().slice(logStart).split("\n").filter(line => line.includes("[" + cid + "]")).join("\n");
+    assert.match(ownLog, /\[image-retirement\] accepted/);
+    assert.doesNotMatch(ownLog, /legacy fallback|unannounced client history rewrite|native compaction boundary|block-unanchored|ref-body gap|DIGEST DRIFT/);
+  });
+  for (const originalHandleEdited of [false, true]) await check((originalHandleEdited
+    ? "deleting authored text from an original image handle" : "a non-native covered image edit") +
+    " cannot borrow the old image summary", async () => {
+    await applyConfiguration(baseConfiguration);
+    const cid = "e2e-image-retirement-edited-" + (originalHandleEdited ? "original" : "placeholder"), id = imageToken(cid), summary = "ORIGINAL_COVERED_IMAGE_SUMMARY";
+    const history = liveImageMessages(id, "COVERED_IMAGE_EDIT_REQUEST");
+    if (originalHandleEdited) history[1].content[1].text += " AUTHORED_HANDLE_TEXT_MUST_NOT_DISAPPEAR";
+    for (let i = 0; i < 6; i++) history.push({ role: i % 2 ? "assistant" : "user", content: "EDIT_HISTORY_" + i + ": " + "unchanged tail ".repeat(20) });
+    assert.equal((await chat(cid, history)).status, 200);
+    const refs = await persistedImageRefs(cid), imageAt = refs.findIndex(message => message.imagePart === true);
+    assert(imageAt > 0);
+    const folded = await tool(cid, "compress", { content: JSON.stringify([{ startId: refs[0].ref, endId: refs[imageAt].ref, summary }]) });
+    assert.equal(folded.body.outcome, "applied", folded.text);
+    assert.equal((await chat(cid, history)).status, 200);
+    assert(JSON.stringify(gateway.http.at(-1).body.messages).includes(summary));
+    const edited = structuredClone(history), edit = originalHandleEdited ? offloadText(id)
+      : "[image omitted to fit request image limits; " + id + ". EDITED_COVERED_IMAGE_BODY]";
+    edited[1].content = [edited[1].content[0], { type: "text", text: edit }];
+    const logStart = proxyLog().length, result = await chat(cid, edited);
+    if (result.status === 200) {
+      const sent = JSON.stringify(gateway.http.at(-1).body.messages);
+      assert(sent.includes(originalHandleEdited ? offloadText(id) : "EDITED_COVERED_IMAGE_BODY"), "the actual covered edit must remain visible");
+      assert(!sent.includes(summary), "an unproved covered edit must not reuse the old image summary");
+    } else assert.equal(result.status, 409, result.text);
+    const ownLog = proxyLog().slice(logStart).split("\n").filter(line => line.includes("[" + cid + "]")).join("\n");
+    assert.match(ownLog, /\[image-retirement\] continuity not proved/);
+    assert.doesNotMatch(ownLog, /\[image-retirement\] accepted/);
+  });
+  for (const shape of ["single", "split", "split-item"]) await check("a Responses " + shape + " text sidecar cannot be hidden by the old image summary", async () => {
+    await applyConfiguration(baseConfiguration);
+    const cid = "e2e-image-retirement-responses-sidecar-" + shape, id = imageToken(cid), summary = "RESPONSES_ORIGINAL_IMAGE_SUMMARY";
+    const send = input => json(active.port, `/bili/${gateway.origin}/v1/responses`,
+      { model: "mock-model", max_output_tokens: 4096, stream: false, instructions: "Isolated Responses retirement review.", input }, pluginHeaders(cid));
+    const input = [{ type: "message", role: "user", content: [
+      { type: "input_text", text: "Inspect this screenshot." }, { type: "input_text", text: imageHandle(id) },
+      { type: "input_image", image_url: imageUrl([12, 34, 56]) }] }];
+    for (let i = 0; i < 7; i++) input.push({ type: "message", role: i % 2 ? "user" : "assistant", content: "RESPONSES_TAIL_" + i + ": " + "unchanged tail ".repeat(20) });
+    assert.equal((await send(input)).status, 200);
+    const refs = await persistedImageRefs(cid), imageAt = refs.findIndex(message => message.imagePart === true);
+    assert(imageAt > 0);
+    const folded = await tool(cid, "compress", { content: JSON.stringify([{ startId: refs[0].ref, endId: refs[imageAt].ref, summary }]) });
+    assert.equal(folded.body.outcome, "applied", folded.text);
+    assert.equal((await send(input)).status, 200);
+    assert(JSON.stringify(gateway.http.at(-1).body.input).includes(summary));
+    const current = structuredClone(input);
+    current[0].content = shape === "single" ? [{ type: "input_text", text: "Inspect this screenshot." + offloadText(id),
+      annotations: [{ text: "VISIBLE_RESPONSE_SIDECAR", start_index: 0, end_index: 7 }] }] : [{ type: "input_text", text: "Inspect this screenshot." },
+      { type: "input_text", text: offloadText(id), ...(shape === "split" ? { annotations: [{ text: "VISIBLE_RESPONSE_SIDECAR", start_index: 0, end_index: 7 }] } : {}) }];
+    if (shape === "split-item") current[0].status = "VISIBLE_RESPONSE_SIDECAR";
+    const logStart = proxyLog().length, result = await send(current);
+    if (result.status === 200) {
+      const sent = JSON.stringify(gateway.http.at(-1).body.input);
+      assert(sent.includes("VISIBLE_RESPONSE_SIDECAR"), "the actual Responses sidecar must remain on the wire");
+      assert(!sent.includes(summary), "an unproved sidecar must not borrow the old summary");
+      const annotated = current[0].content.find(part => part.annotations);
+      if (annotated) {
+        const parts = gateway.http.at(-1).body.input.flatMap(item => Array.isArray(item.content) ? item.content : []);
+        assert.deepEqual(parts.find(part => part.annotations), annotated, "annotation offsets and the original text segment must stay intact");
+      } else assert.equal(gateway.http.at(-1).body.input.find(item => item.status)?.status, current[0].status);
+    } else assert.equal(result.status, 409, result.text);
+    const ownLog = proxyLog().slice(logStart).split("\n").filter(line => line.includes("[" + cid + "]")).join("\n");
+    assert.match(ownLog, /\[image-retirement\] continuity not proved/);
+    assert.doesNotMatch(ownLog, /\[image-retirement\] accepted/);
   });
   const upload413Case = async (cid, refusal) => {
     const path = "/v1/chat/completions", history = [], marker = cid.toUpperCase().replaceAll("-", "_") + "_0";
@@ -1048,6 +1289,8 @@ try {
     assert(hasKvMigration, "--storage-only requires both real unified KV carrier implementations"); await storageChecks();
   } else if (forkOnly) {
     await forkWireChecks();
+  } else if (imagesOnly) {
+    await imageRetirementChecks();
   } else {
   await forkWireChecks();
   await check("block lifecycle tools default off and egress transforms start absent or empty", async () => {
@@ -1311,7 +1554,7 @@ try {
     assert.equal(gateway.http.length, start + 1, "side-request rejection must add no model sends");
     console.log(`  side request evidence: no tools, max_tokens=128, estimate=${original[1]}, effective window=${original[2]}, HTTP413 and zero model sends`);
   });
-  await imageRestoreChecks();
+  await imageRetirementChecks();
   await ingressChecks();
   await wsIngressChecks();
   await clientCloseChecks();
@@ -1324,7 +1567,7 @@ try {
   assert.equal(createHash("sha256").update(readBiliBuild(entry, "utf8")).digest("hex"), candidateHash, "candidate build changed during the E2E run");
   if (nativeHash) assert.equal(createHash("sha256").update(readFileSync(nativeEntry)).digest("hex"), nativeHash, "candidate native bundle changed during the E2E run");
   assert(!existsSync(egressLog) || readFileSync(egressLog, "utf8") === "", "external egress was attempted; test guard withheld it");
-  console.log(`e2e mock ${nativeOnly ? "native-only " : storageOnly ? "storage-only " : ""}checks passed (${checks.length}); skipped=${skipped.length}; gateway HTTP=${gateway.http.length} WS=${gateway.ws.length}`);
+  console.log(`e2e mock ${nativeOnly ? "native-only " : storageOnly ? "storage-only " : forkOnly ? "fork-only " : imagesOnly ? "images-only " : ""}checks passed (${checks.length}); skipped=${skipped.length}; gateway HTTP=${gateway.http.length} WS=${gateway.ws.length}`);
 } catch (error) {
   console.error(`e2e mock FAILED after ${checks.length} checks: ${error.stack ?? error}`);
   if (active) console.error("candidate log tail:\n" + active.stderr.slice(-16000));

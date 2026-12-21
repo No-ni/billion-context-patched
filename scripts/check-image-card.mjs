@@ -201,21 +201,12 @@ function mount(draft, options = {}) {
   check("defaults: budget input describes its hint", byId(card.box, "image-max-request").attributes["aria-describedby"] === "image-max-request-hint");
   check("defaults: retention toggle absent", byId(card.box, "image-retention") === null);
   check("defaults: prompt toggle absent", byId(card.box, "image-prompt") === null);
-  check("defaults: host offload restore is on", byId(card.box, "image-restore-host").checked === true);
+  check("defaults: host offload restore control is absent", byId(card.box, "image-restore-host") === null);
 }
-// the host-offload restore switch defaults on and records only the off choice
-{
-  const card = mount({});
-  const toggle = byId(card.box, "image-restore-host");
-  check("restore: default writes no key", card.parsed().imageRestoreHostOffload === undefined, card.editor.value);
-  toggle.checked = false;
-  toggle.listeners.change();
-  check("restore: off is stored", card.parsed().imageRestoreHostOffload === false);
-  toggle.checked = true;
-  toggle.listeners.change();
-  check("restore: on drops the key", card.parsed().imageRestoreHostOffload === undefined);
-  const stored = mount({ imageRestoreHostOffload: false });
-  check("restore: stored off stays off", byId(stored.box, "image-restore-host").checked === false);
+// Old restore preferences are ignored and do not recreate a control.
+for (const value of [true, false]) {
+  const card = mount({ imageRestoreHostOffload: value });
+  check("obsolete restore preference has no control: " + value, byId(card.box, "image-restore-host") === null);
 }
 // budget relationships: request <= total, retirement step <= image cap
 {

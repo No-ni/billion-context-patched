@@ -10,6 +10,11 @@
 | [发布流程](RELEASING.md) | 本地准备、提交审阅、CI 核验与失败重跑 |
 | [实现历史](PATCHES.md) | 补丁细节、历史方案与测量记录 |
 | [自修复记录](SELF-FIXES.md) | 上游尚未修复、由本仓库自行修复的行为，以及合并上游时的复核方法 |
+| [0.9.4 发布核验](audits/2026-12-21-release-0.9.4.md) | 已准备候选的发布依据、稳定条款、原日志回放、本机安装和最终交付验证边界 |
+| [跟随宿主退役与压缩块衔接](audits/2026-12-20-follow-host-image-retirement.md) | 删除 IMG-12 的像素还原、保留摘要/引用、当前占位和真实改写拒绝、最终候选验证与未安装边界 |
+| [退役连续批次复核](audits/2026-12-21-retirement-continuity-review.md) | Responses 拆段/出站字段完整性、连续分批子集矩阵、冷恢复与本轮最终候选验证 |
+| [退役衔接边界复核](audits/2026-12-21-retirement-edge-review.md) | 补齐 PI 固定过渡消息和括号路径解析，验证连续分批、冷恢复与真实编辑拒绝，重跑原日志和最终门禁 |
+| [退役证明继续复核](audits/2026-12-21-retirement-proof-review.md) | 完整原说明与 JSON 名称、Responses 侧车拒绝、异常编号有界处理，以及最终候选和原日志复测 |
 | [0.9.3 发布核验](audits/2026-12-18-release-0.9.3.md) | 发布授权、候选整理、全部稳定条款、最终门禁与 GitHub Actions 交付证据 |
 | [默认设置与 PI 预算恢复的 HMR 冲突](audits/2026-12-17-settings-hmr-defaults.md) | SF-27：后台写入、卸载恢复与同进程备份锁，真实 HMR 回归、本机热更新、实例交接与显式设置保护 |
 | [压缩适配误报与时间戳存储差异](audits/2026-12-17-conflict-adaptation-storage-timestamps.md) | SF-28 / SF-29：已恢复 ID 变化的告警分类、SQLite 时间戳漏读、真实差异保护、连续保存与旧副本冻结解除 |

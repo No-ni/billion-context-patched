@@ -129,7 +129,7 @@ check("sticky, explicit legacy mode and non-anchor failures keep their previous 
 });
 
 check("all four HTTP lanes project after reconciliation and before estimation", () => {
-  const lanes = [...source.matchAll(/maybeSnapshotView\(session,msgs,\{sessionId,pluginMode,log:log2\}\)[\s\S]*?(?=const foldCoveredBefore=)/g)];
+  const lanes = [...source.matchAll(/maybeSnapshotView\(session,msgs,\{sessionId,pluginMode,log:log2(?:,hostImageRetirement:__biliRetirement)?\}\)[\s\S]*?(?=const foldCoveredBefore=)/g)];
   assert.equal(lanes.length, 4);
   for (const [lane] of lanes) {
     const reconcile = lane.indexOf("reconcileFoldCoverage(session,msgs,");

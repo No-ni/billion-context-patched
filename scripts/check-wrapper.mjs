@@ -20,7 +20,9 @@ const repo = fileURLToPath(new URL("../", import.meta.url));
 // Each install runs the complete candidate checks, including serialized backup
 // lock regressions, before copying the package and migrating the profile. The
 // total needs headroom beyond a 45-second build; per-check limits stay intact.
-const INSTALL_TIMEOUT = process.platform === "win32" ? 120000 : 90000;
+// The installer includes composite migration checks with their own bounded
+// children; its supervisor must allow their full checks and cleanup to finish.
+const INSTALL_TIMEOUT = 300000;
 
 // Exercise the actual split linker with both host path conventions. Existing
 // imports must be extended, not duplicated, when a helper gains a new consumer.
@@ -37,7 +39,7 @@ const INSTALL_TIMEOUT = process.platform === "win32" ? 120000 : 90000;
   const boundary = "\n/* test split */\n";
   const shared = [
     "/* trace owner */", "/* archive owner */", "var METADATA_ORDER=[];",
-    "function __biliSendEncStats(){}", "function __biliRestoreHostOffloads(){}",
+    "function __biliSendEncStats(){}", "function __biliUploadLimitReject(){}",
     "function sanitizeSessionTag(){}", "function __biliTraceToken(){}",
     "const __biliFoldTraceContext={};", "function __biliPlaintextHeaders(){}",
     "export{__biliFoldTraceContext,__biliTraceToken};",
@@ -349,8 +351,16 @@ try {
     if (patch !== undefined) writeFileSync(join(root, "cordis.patch.yml"), patch);
     return root;
   };
-  const install = (root, extra = []) => execFileSync(process.execPath, [join(repo, "scripts/install.mjs"), "--profile", root, ...extra],
-    { timeout: INSTALL_TIMEOUT, stdio: "pipe", env: process.env });
+  const install = (root, extra = []) => {
+    try {
+      return execFileSync(process.execPath, [join(repo, "scripts/install.mjs"), "--profile", root, ...extra],
+        { timeout: INSTALL_TIMEOUT, stdio: "pipe", env: process.env });
+    } catch (error) {
+      error.message += "\ntemporary install output:\n" + String(error.stdout ?? "").slice(-8000) +
+        "\n" + String(error.stderr ?? "").slice(-4000);
+      throw error;
+    }
+  };
   const root = makeProfile("existing", [
     "- id: model-request-accelerator",
     "  config: {providers: {'renamed relay': {minBytes: 777}}, timing: false}",

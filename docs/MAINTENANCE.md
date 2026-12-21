@@ -17,7 +17,7 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 m
 
 ## 2. 实现与检查映射
 
-下表按稳定 ID 定位实现和验证。R1 和 B1–B33 的代理改动由 `scripts/patch-bili-build.mjs` 重打。上游复核方法见 [SELF-FIXES.md](SELF-FIXES.md)。B20、W8–W10 由 `scripts/patch-bili-client.mjs` 在构建时施加。`scripts/patch-bili-agent.mjs` 修正 B7/W5 的 WS 会话身份请求头，并登记 B16 的五项图片预算键和 IMG-12 的 `imageRestoreHostOffload` 开关。
+下表按稳定 ID 定位实现和验证。R1 和 B1–B33 的代理改动由 `scripts/patch-bili-build.mjs` 重打。上游复核方法见 [SELF-FIXES.md](SELF-FIXES.md)。B20、W8–W10 由 `scripts/patch-bili-client.mjs` 在构建时施加。`scripts/patch-bili-agent.mjs` 修正 B7/W5 的 WS 会话身份请求头，并登记 B16 的五项图片预算键；`imageRestoreHostOffload` 仅作已忽略的旧配置键识别。
 
 ### bili：B1–B33
 
@@ -39,8 +39,8 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 m
 | B13 | 已删除（0.7.5）：首次上送本地压缩与三平台编码器调用移除 | 上游 `imageRescale` 保持原样；不再有本地压缩检查 |
 | B14 | 已删除（0.7.5）：两处提示 seam 与 `imagePrompt` 移除 | 系统提示不再注入插件约定 |
 | B15 | 已删除（0.7.5）：回执、finalize 与工具/JSON 后续发送改写移除；保留 B1 的明文头所有权 | `check-outbound-encoding.mjs` 仍覆盖重试/辅助发送的明文头与重签 |
-| B16 | 代理步骤 16 与 `scripts/patch-bili-agent.mjs`；两个构建登记五项预算键与 IMG-12 的 `imageRestoreHostOffload` | `check-upstream-ux.mjs` 执行两端实际告警函数，验证这些键不告警、未知键仍告警且去重；代理/native 旧白名单迁移、幂等与坏锚点拒绝均在 installer 和 wrapper 检查 |
-| B17 | 步骤 17；IMG-10/IMG-10a 预算卡与 IMG-12 还原开关；`patches/image-card.*.block.js`、`lib/defaults.js` | `check-image-card.mjs` 页面解析与假 DOM、五项默认值/边界/重置、还原开关默认开启且只记录关闭、重置删除该键，并断言折叠/尺寸/约定控件不存在；`check-image-budget.mjs` 与显式 0.3 `check-image-budget-host.mjs` 持久化到 API-key/account、PI dict 与由真实插件/schema/provider 证明身份的独立行，非 PI 根路由拒绝、卸载恢复、运行中新增 provider 自动写入、删除 provider 后清理失效备份、备份记录跨重启恢复、settings 已销毁时销毁不抛错不告警；追加 disabled/暂缺行保留、稳定 profile owner/活实例 claim 与旧备份迁移、末 owner 恢复、锁崩溃回收/保守争用，以及实际 Node worker 并发合并不丢键；`check-image-restore.mjs` 执行产物里的还原缓存：96 片/64 MiB 每会话/64 会话/256 MiB 全局上限、淘汰顺序与开关默认；真实页面保存/重载需浏览器 |
+| B16 | 代理步骤 16 与 `scripts/patch-bili-agent.mjs`；两个构建登记五项预算键，只为兼容识别已忽略的 `imageRestoreHostOffload` | `check-upstream-ux.mjs` 执行两端实际告警函数，验证这些键不告警、未知键仍告警且去重；代理/native 旧白名单迁移、幂等与坏锚点拒绝均在 installer 和 wrapper 检查；还原不能被旧键重新启用 |
+| B17 | 步骤 17；IMG-10/IMG-10a 五项预算卡；`patches/image-card.*.block.js`、`lib/defaults.js`；IMG-12 控件已删除 | `check-image-card.mjs` 页面解析与假 DOM、五项默认值/边界/重置、旧开启/关闭均无还原控件，重置清理旧键；`check-image-budget.mjs` 与显式 0.3 `check-image-budget-host.mjs` 保持 API-key/account、PI dict/可信独立行、非 PI 拒绝、卸载/用户后改恢复、provider 新增/删除、暂缺/disabled、旧备份迁移、owner 交接及跨进程锁/实际 worker 并发回归；真实页面保存/重载需浏览器 |
 | B18 | 步骤 18；内核默认、页面常量及中英文提示 | `check-views.mjs` 检查默认值及估算/真实用量的中断提醒处理 |
 | B19 | 步骤 19 删除本地熔断；步骤 22 补预检分支 | `check-upstream-ux.mjs`、`check-preflight.mjs`、mock E2E 的反复连接失败与健康重试；真实 DSH 退避与上限需集成验证 |
 | B20 | `scripts/patch-bili-client.mjs`；installer 合并客户端 | `check-upstream-ux.mjs`；实际 shell 无横幅需人工 |
@@ -58,9 +58,23 @@ bili 的短提交记在 `vendor/billion-context/dist/build-info.json`。相同 m
 | B32 | `patches/openai-reasoning-replay.block.js` 从本会话统一记录核对 OpenAI 全量重发，向 `planReconciliation` 和 `detectUnannouncedHistoryRewrite` 传递证据，沿用 `assembleView`；快速路径续轮同样执行核验，`reasoningOnlyResidual` 作为已解释结果，重放的宿主 ID 以别名进入引用映射，重放行继承稳定时间戳；`applyCompactionArchive` 保留活动块引用的 ID；`patch-conflict-adaptation.mjs` 同步横幅与诊断的已恢复适配分类 | `check-fold-seam.mjs` 的合成事故进入离线门禁，`--incident-archive` 可对照回放本地原始入站；`--reasoning-replay` 覆盖宿主 ID 重分配、续轮 `fastpath HIT`、再次整体重分配 ID、前缀字节、引用别名和工具身份/正文缺失/整段替换负向用例，`--expect regressed-087` 在保存的 0.8.7 构建上复现假边界。检查实际出站与 SQLite 中的块、引用、边界。`check-upstream-ux.mjs` 另覆盖纯适配静默、混合真实信号、旧误报动态对照、完整迁移、幂等和残缺拒绝。详见 [B32 审计](audits/2026-12-01-openai-reasoning-replay.md) 与 [快速路径续轮审计](audits/2026-12-09-model-switch-fastpath-replay.md) |
 | B33 | `patches/fork-wire-comparability.block.js`、`scripts/patch-fork-wire.mjs`；proxy 补丁器与 native 补丁器共用真实消息跨度校验，`rememberPluginMessages` 按证明版本更新同哈希旧判定 | `check-fork-wire.mjs` 的实际函数/旧构建对照/幂等；`check-e2e-mock.mjs --fork-only` 的完整 native 收养和回环出站、HIT/MISS、旧判定冷迁移、续聊/重启/孙 fork、完整与跨块边界、附件与冲突拒绝。两者进入离线门禁，函数检查也进入替换前门禁；真实 DSH/模型仍须单独验证 |
 
-IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保留 IMG-10/IMG-10a 的预算注入与卡片，以及 2026-11-22 按用户要求重新放开的 IMG-12（宿主退役占位还原）与 IMG-13（上传超限 413 兜底）。IMG-12/IMG-13 的实现位于 `patches/image-restore.block.js`，由 `scripts/patch-bili-build.mjs` 的步骤 22 插入；mock E2E 覆盖数组与合并字符串两种宿主形态、开关关闭保留占位、413 折叠一次重发（含泛化 `request_too_large` 与中文体积文案）、折叠失败时恢复请求计数与待发送视图，`check-image-restore.mjs` 覆盖还原缓存上限与开关；字符串比较忽略 accelerator 引用差异，只看可见文本与图片结构。旧检查 `check-image-retention.mjs`、`check-host-image-fallback.mjs` 已删除，历史审计仍可读。
+IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；IMG-12 的出站还原在 2026-12-20 按用户要求删除。`scripts/patch-host-image-retirement.mjs` 精确识别 0.9.3 旧 helper 并删除首次/重试调用与跨 chunk 接线，未知/残缺旧块拒绝。旧配置键识别后忽略，不保留运行时缓存或可启用开关。`patches/host-image-retirement.block.js` / `host-image-retirement-view.block.js` 在四协议 HTTP prepare 中以完整有序历史证明当前投影，保留 core/ref 和活动块摘要覆盖；空 handle core 内部保留、四协议出站过滤，未证明时禁止特殊摘要视图。B9/B10/B28 的真实编辑与工具身份拒绝保持。`check-host-image-retirement.mjs` 执行最终产物的证明/视图/四协议序列化，检查多图、重复、部分退役、冷恢复、完整前缀、负向历史变化、迁移与幂等；`check-e2e-mock.mjs --images-only` 的真实代理/SQLite 检查原配置不能还原、旧块/引用保留、续轮/重启/再次压缩。IMG-13 从旧还原块独立为 `patches/upload-limit.block.js`，上传 413 四种实进程与回滚回归继续保留；不引入软限额学习。两项新衔接检查进入完整 offline，定向检查进入 installer 替换前门禁；原 `check-image-restore.mjs` 以删除后的负向与衔接检查替代。旧 `check-image-retention.mjs`、`check-host-image-fallback.mjs` 已删除，历史审计仍可读。设计及验收见 [跟随宿主退役审计](audits/2026-12-20-follow-host-image-retirement.md)。
 
 0.9.3 的 IMG-10a 增补由 `lib/defaults.js` 同步 PI 的全部五项预算，默认总量为 3.5 MiB / 3584 KiB，显式全局数量/批次覆盖 PI；旧版三字段备份继续按固定旧顺序迁移。`lib/image-offload.js` 在正常与摘要错误 waterfall 前置处理已核实的 PI 预算失败，把最少数量按当前批次向上取整，以一次标准 `image/offload` 记录交给宿主 projection；不修改 PI 文件或冻结 failure。`check-image-offload.mjs` 是永久离线模拟，精确旧宿主预算/选择器负向 fixture 位于 `scripts/fixtures/dsh-image-offload-030.mjs`；`check-image-offload-host.mjs` 则执行所选宿主的真实 PI 适配器、预算、Cordis 恢复与原生 projection，只有附件编码、模型传输和会话存储使用隔离替身。两者覆盖纯字节 N=1 → 15、数量/混合超限、两批与不足一批、摘要顺序、冻结错误、取消、连续追加、冷重放和卸载。配置备份、用户后改与 owner 回归仍由两个 image-budget 入口验证。来源区分、最终结果和本机安装见 [0.9.3 图片批次审计](audits/2026-12-16-pi-image-offload-0.9.3.md)。
+
+退役衔接另须覆盖原 ID 的 ref 归属：宿主在部分退役后重用 ID 不能改指另一 occurrence。首次压缩后的短会话即使没有 `foldAnchorOrder`，仍可由完整有序 live 行证明；过滤活动摘要载体，缺行、重复和显式坏顺序继续拒绝。对应定向回归及 `--images-only` 实进程回归包含纯图片消息、部分重复退役和短会话首次压缩。
+
+OpenAI PI 工具图片须同时核对工具正文和紧随其后的标准 `user` 图片载体。`check-host-image-retirement.mjs` 固定部分/全部退役、载体消失、后续 wire 序号、追加新载体重用生成 ID，以及真实工具/正文/图片变化拒绝；`--images-only` 以实际代理和 SQLite 覆盖原块/引用、纯追加、冷恢复与新载体再次压缩。首次退役前仍在摘要前发送的图片可以改变请求前缀，不把这种当前投影变化当作块重建。
+
+退役证明直接返回保留的 canonical core ID，不另写只有引用映射却无正文行的 alias。定向函数检查完整 `messageRefs` 不被制造别名，实际代理和原日志回放须查询 `bili_ref_body_status` 并断言没有新增 `missing`，日志同时拒绝 `ref-body gap` / `DIGEST DRIFT`。不能通过放宽 B28 的视图分类或删旧引用来隐藏问题。
+
+PI 的固定纯文本助手过渡消息由工具/载体联合证明处理，部分退役保留，全部退役按当前 PI 投影保留或空置；普通助手及额外侧车仍拒绝省略。占位匹配使用完整原生后缀和 JSON 引号内的路径，路径含 `]`、引号或反斜线也须保持完整；任意改写或截断后缀不能获得退役证明。`check-host-image-retirement.mjs` 固定保留/消失/再出现、连续分批、冷恢复及非原生文本负向；`--images-only` 的真实代理/SQLite 加入带过渡消息和括号路径的完整周期，以及真实覆盖编辑不得借旧摘要。发现过程与本轮候选结果见 [边界复核](audits/2026-12-21-retirement-edge-review.md)。
+
+进一步的证明复核要求退役前的完整原生说明和规范 JSON 名称/末尾附件 ID，不能删除说明里的普通文字，也不以名称中 SHA 出现次数误拒合法图片。`check-host-image-retirement.mjs` 加入旧说明改写、名称内 SHA/preview 文本、Responses 未知 item/part 字段与生成 ID 安全整数拒绝；`--images-only` 增补原说明文字删除和 Responses 文本侧车的真实代理负向，原摘要不能隐藏改写。最终候选、旧行为失败证据与原 ZIP 复测结果见 [证明复核](audits/2026-12-21-retirement-proof-review.md)。
+
+外部事故 ZIP 的结构回放使用 [prepare-session-log-replay.py](../scripts/prepare-session-log-replay.py) 与 [check-session-log-replay.mjs](../scripts/check-session-log-replay.mjs)，不纳入依赖私有文件的 offline 门禁。前者接受 `--zip`、`--app-asar` 和全新临时目录 `--out`，核对附件 SHA 并有限提取实际宿主模块；后者接受该目录的 `--input input.json`、`--host-modules host/node_modules` 和 `--out report.json`，按原生 projection 与 PI 转换执行独立退役对照及同会话连续回放。可用 `--source-seq N` / `--limit N` 定位，默认覆盖全部退役点。只执行日志数据，不运行记录的工具代码，不启动应用或请求外部模型。每次均回收代理/回环网关及隔离数据库，准备目录由维护者收尾删除。原 bili DB、真实出站体和历史 PI 图片重编码缺失时，不能宣称原 8 个压缩块、历史 DEAD ref 或真实缓存命中已一比一重放。
+
+继续复核补齐 Responses 拆段转换与 `patchTextParts` 的字段丢失：`patch-host-image-retirement.mjs` 仅对字段完整的原生内容保留拆段，未知字段走原有 whole-item 路径；Responses 单段 part 绑定也只接受完整原生字段，不能绕过 whole-item 路径；带侧车的原段在前后附加文本时完整保留，无法唯一映射时拒绝改写并使用原有降级。`check-host-image-retirement.mjs` 增至 37 组，实际导入最终转换/序列化函数，另加四张图片的全部有序退役子集、两个工具 run 的分批与桥接矩阵；`--images-only` 同时覆盖单段、拆段文本侧车和拆段 item 字段的真实代理负向。最终候选与本轮验证见 [连续复核](audits/2026-12-21-retirement-continuity-review.md)。
 
 ### 包装包：W1–W10
 
@@ -100,7 +114,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 | I4 | `lib/defaults.js`、`lib/profile.js` 与 installer；后台写入退出继承的 HMR 上下文，HMR 卸载交还事务后恢复 PI 预算，同进程新旧模块共享备份事务队列 | wrapper 检查纯规则/CLI，runtime 检查实际 SettingsForms；显式 0.3 `check-settings-hmr-host.mjs` 执行真实 HMR 队列、ConfigEditor 独占写入和 SettingsForms，覆盖首次启用、事件新增渠道、五项 PI 预算、显式 false/gzip、版本冲突、活配置 br、普通/HMR 卸载、在途写入、实例交接、跨模块慢写入及 claim 保护、队列清理与真正嵌套拒绝；真实 br 回执需网关 |
 | I5 | `scripts/restart.mjs` 与每个检查的资源清理 | `check-restart.mjs` 动态端口与实例替换；备用启动、看护和实际停机需真机 |
 
-0.1.219 的读取与运行时导入由 `scripts/read-bili-build.mjs` 区分：文本读取包含完整 chunks，实际导入复制完整模块树；不能将拼接文本当作单文件 ESM 运行时。代理补丁器在所有 helper 插入后统一接线编码回执、图片还原/上传重试、fork 时钟、trace/归档与 reasoning 元数据，全部文件语法检查通过后再写回。跨 chunk 的 fork timestamp 与 fold-trace 接线统一规范化 host 路径分隔符；`check-wrapper.mjs` 直接执行实际接线函数，验证 POSIX/Windows 产物一致、复用已有 import、字节幂等及旧 Windows 重复 import 负向对照。首次干净构建、重复补丁字节一致与检查调整的等价依据见 [0.1.219 基线审计](audits/2026-12-12-upstream-0.1.219.md)。
+0.1.219 的读取与运行时导入由 `scripts/read-bili-build.mjs` 区分：文本读取包含完整 chunks，实际导入复制完整模块树；不能将拼接文本当作单文件 ESM 运行时。代理补丁器在所有 helper 插入后统一接线编码回执、上传重试、fork 时钟、trace/归档与 reasoning 元数据，全部文件语法检查通过后再写回。跨 chunk 的 fork timestamp 与 fold-trace 接线统一规范化 host 路径分隔符；`check-wrapper.mjs` 直接执行实际接线函数，验证 POSIX/Windows 产物一致、复用已有 import、字节幂等及旧 Windows 重复 import 负向对照。首次干净构建、重复补丁字节一致与检查调整的等价依据见 [0.1.219 基线审计](audits/2026-12-12-upstream-0.1.219.md)。
 
 自动检查从最终构建提取函数或加载实际代码，存储、模型、路由等仍有替身。补丁标记和检查通过不能证明真实 DSH 的所有边界已覆盖。加速器保留按渠道使用 HTTP/2；没有全局禁用 HTTP/2 的定制要求。机器上的标记、代理、窗口、日志、配置和历史命中率不作为项目默认值。
 
@@ -108,7 +122,7 @@ IMG-01–IMG-09、IMG-11 已随 B12–B15/B17 的行为删除（0.7.5）；保�
 
 1. 按根 [AGENTS.md](../AGENTS.md) 和 SPEC 第 7 节完整读规范，记录工作树、当前来源、候选完整提交与全部稳定条款。选定两个来源各自的版本，不直接覆盖唯一 vendor。
 2. 在独立目录检出选定 bili 提交，按其流程执行 `npm ci`、`npm run build`，记录提交、Node/npm 和构建命令。先看上游差异，再对候选运行 `node scripts/patch-bili-build.mjs <新目录>/dist/index.js` 和 `node scripts/patch-bili-agent.mjs <新目录>/dist/agent/dsh-native.js`。保留干净来源以便块修改后重新应用，客户端由 installer 合并时修改。
-3. 逐项核对 B1–B33 和 IMG-01–IMG-13，包括已废弃的图片行为以及仍受支持的图片预算、还原与 413 处理。IMG-10a 的 SF-25 / SF-26 按 SPEC 第 7 节单独核对包装代码、随包复制、3.5 MiB 默认/重置与批次回归，不能只审 vendor 差异。排查每项跳过、缺锚点或行为变化。上游等价替代须记录对应提交及输入、配置、降级边界，保留稳定编号。
+3. 逐项核对 B1–B33 和 IMG-01–IMG-13，包括已废弃的图片行为以及仍受支持的图片预算、跟随宿主退役的压缩块衔接与 413 处理；旧 IMG-12 还原不得恢复。IMG-10a 的 SF-25 / SF-26 按 SPEC 第 7 节单独核对包装代码、随包复制、3.5 MiB 默认/重置与批次回归，不能只审 vendor 差异。排查每项跳过、缺锚点或行为变化。上游等价替代须记录对应提交及输入、配置、降级边界，保留稳定编号。
 4. 若升级加速器，显式选定提交并传 `--accelerator <目录>`；省略优先本仓库 vendor，不等于自动升级。不得把来源功能记成本项目新增。
 5. 选定来源完整复制后构建候选：
 
@@ -169,7 +183,11 @@ W9 由 native 所在宿主从实际入口解析并只读检查 `@deepseek-ai/dsh
 
 0.9.2 发布前补充 SF-22 / SF-23 永久回归：`check-image-budget.mjs` 验证已有备份、用户后改与失败提交后的最新恢复基线；`check-fork-host.mjs` 验证在途 fork 开始后新增 owner、销毁原 owner 的交接，以及末 owner 停止注入。实现与当时实际结果见 [发布复核记录](audits/2026-12-13-upstream-driven-compat-warning.md)。当时 `check-wrapper.mjs` 的 Windows installer 子检查有界上限为 120 秒，其他平台为 45 秒。
 
-SF-27 让同进程备份事务按队列完成。2026-12-17 的完整候选构建耗时 43.4 秒，安装器还需复制和迁移，非 Windows 的 45 秒总时限两次在候选编码自检期间超时。现将该安装器总时限设为 90 秒，Windows 保持 120 秒；全部候选检查、分项时限和外层 20 分钟门禁保留。实际重跑结果见 [HMR 审计](audits/2026-12-17-settings-hmr-defaults.md)。
+SF-27 让同进程备份事务按队列完成。2026-12-17 的完整候选构建耗时 43.4 秒，安装器还需复制和迁移，非 Windows 的 45 秒总时限两次在候选编码自检期间超时。当次将该安装器总时限设为 90 秒，Windows 保持 120 秒；全部候选检查、分项时限和外层 20 分钟门禁保留。实际重跑结果见 [HMR 审计](audits/2026-12-17-settings-hmr-defaults.md)。
+
+2026-12-20 的退役衔接补验调整复合检查的父时限：UX 包含三次各限 30 秒的迁移，encoding 也包含多次完整迁移，两项 installer 父检查各限 120 秒；wrapper 的完整安装子检查统一限 300 秒，内层分项与外层 20 分钟限制保留。失败输出增加 status/signal/error 和末段 stdout，不能将超时算通过。最终干净候选构建耗时 29.15 秒；字节一致、重复应用和未知形态拒绝仍执行，见 [退役衔接审计](audits/2026-12-20-follow-host-image-retirement.md)。
+
+本机系统睡眠也会使墙钟时限跨过截止点，不能以增加时限代替排查。macOS 长回归若遇到此情形，先只读检查电源日志；确认后可用 `caffeinate -i -s node scripts/check-all.mjs --offline` 仅包裹当前检查，进程结束释放，不改变系统设置。此运行方式不进入插件、installer 或 CI 默认行为；失败结果保留，完整重跑通过后才验收。
 
 首次接手：
 

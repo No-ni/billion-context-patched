@@ -279,6 +279,10 @@ if (!dryRun && !argv.includes("--skip-smoke") && smokeTarget) {
       stdio: "inherit", timeout: 30000,
       env: { ...process.env, ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
     });
+    execFileSync(process.execPath, [join(here, "check-host-image-retirement.mjs"), smokeTarget], {
+      stdio: "inherit", timeout: 30000,
+      env: { ...process.env, ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
+    });
     execFileSync(process.execPath, [join(here, "check-image-budget.mjs")], {
       stdio: "inherit", timeout: 30000,
       env: { ...process.env, ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
@@ -291,7 +295,9 @@ if (!dryRun && !argv.includes("--skip-smoke") && smokeTarget) {
     // this call validates the proxy alone, and the next one validates the staged
     // native agent. check-wrapper covers all three once the package exists.
     execFileSync(process.execPath, [join(here, "check-upstream-ux.mjs"), smokeTarget, "-", "-"], {
-      stdio: "inherit", timeout: 30000,
+      // This composite check runs three separately bounded 30-second patcher
+      // migrations. Give their parent enough time to finish and clean up.
+      stdio: "inherit", timeout: 120000,
       env: { ...process.env, ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
     });
     execFileSync(process.execPath, [join(here, "check-preflight.mjs"), smokeTarget], {
@@ -308,10 +314,13 @@ if (!dryRun && !argv.includes("--skip-smoke") && smokeTarget) {
       env: { ...process.env, ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
     });
     execFileSync(process.execPath, [join(here, "check-outbound-encoding.mjs"), smokeTarget], {
-      stdio: "inherit", timeout: 30000,
+      // Includes two complete build migrations in addition to local I/O.
+      stdio: "inherit", timeout: 120000,
       env: { ...process.env, ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) },
     });
-  } catch {
+  } catch (error) {
+    console.error("smoke check failed (" + (error.code ?? error.signal ?? error.status ?? "unknown status") +
+      "): " + (error.message ?? String(error)));
     fail("smoke test failed; " + installedBuild + " was left untouched");
   }
 }
